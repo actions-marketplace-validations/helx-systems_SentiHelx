@@ -15,7 +15,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7BFVWIv6pmQI1GmUCxo37bKAA06OfDjueALKDMB72Bo='; style-src 'sha256-Qu8qsTC+zXhkG+Gga2pEC5gqHYHN+d/EbGcek34Ll/I='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-7BFVWIv6pmQI1GmUCxo37bKAA06OfDjueALKDMB72Bo='; style-src 'sha256-8Tdpgxef5o7uk3LAuBXppRuG9kb/ZCqqOok48uGP8gU='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- CSP: script and stylesheet are pinned by hash. After editing the script or the stylesheet, cargo test --test viewer prints the expected hash; put it in script-src or style-src. No unsafe-inline: there are no style attributes or script-written styles, and no report data reaches HTML. .gitattributes forces LF so the hash does not change with CRLF. -->
 <meta name="color-scheme" content="dark light">
 <title>sentihelx, report viewer</title>
@@ -88,13 +88,13 @@ main{padding-bottom:96px}
 .dropzone{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:var(--i4);padding:var(--sec) var(--between);border:1px dashed var(--control);border-radius:var(--r);background:var(--surface)}
 body[data-dragging] .dropzone{border-style:solid;border-color:var(--signal)}
 .dropzone h1,.errorbox h1{font:600 var(--t-headline)/1.04 var(--f-display);letter-spacing:-.02em;text-wrap:balance}
-.dropzone p{max-width:34em}
+.dropzone p:not(.command){max-width:34em}
 .note,.muted{color:var(--muted)}
 .fineprint{font:400 .8125rem/1.5 var(--f-mono);color:var(--muted);overflow-wrap:anywhere}
 .privacy{margin-top:var(--between)}
 .errorbox{padding-top:var(--sec);display:flex;flex-direction:column;align-items:flex-start;gap:var(--i4)}
 .errorbox h1{color:var(--text)}
-.errorbox p{max-width:36em}
+.errorbox p:not(.command){max-width:36em}
 .command{display:block;min-width:0;max-width:100%;white-space:nowrap;overflow-x:auto;user-select:all;padding:var(--i2) var(--i3);border:1px solid var(--rule);border-radius:var(--r);font:400 .8125rem/1.5 var(--f-mono);color:var(--text)}
 .errorbox .reason{font-family:var(--f-mono);font-size:.8125rem;color:var(--signal);overflow-wrap:anywhere}
 
@@ -238,7 +238,7 @@ body[data-dragging] .dropzone{border-style:solid;border-color:var(--signal)}
 
 @media (forced-colors:active){
   .seg{border-color:CanvasText}
-  .seg.l,.action .seg.l,.fp .seg.l{border-color:CanvasText;background:CanvasText}
+  .seg.l,.dist .seg.l,.action .seg.l,.fp .seg.l{border-color:CanvasText;background:CanvasText}
   .btn{border-color:ButtonText;color:ButtonText}
   .btn:hover,.btn:active{border-color:Highlight}
   .btn[aria-disabled="true"],.btn:has(:disabled){color:GrayText;border-color:GrayText}
