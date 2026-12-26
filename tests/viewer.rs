@@ -182,9 +182,9 @@ fn viewer_meter_is_the_system_language() {
 }
 
 #[test]
-fn viewer_header_meta_reads_as_three_instrument_columns() {
+fn viewer_header_meta_reads_as_label_and_value_rows() {
     let html = viewer();
-    assert!(html.contains("repeat(3,minmax(0,1fr))"));
+    assert!(html.contains(".meta>div{display:grid;grid-template-columns:7rem minmax(0,1fr)"));
 }
 
 #[test]
@@ -201,7 +201,8 @@ fn viewer_primary_group_outweighs_the_rest() {
 #[test]
 fn viewer_microcopy_hides_codes_and_tells_how_to_generate_a_report() {
     let html = viewer();
-    assert!(html.contains("--format json --report sentihelx-report.json"));
+    assert!(html.contains("sentihelx scan URL --format json"));
+    assert!(html.contains("writes sentihelx-report.json"));
     assert!(html.contains("not in the baseline"));
     assert!(
         !html.contains("No LLM label (' + sanitize(f.source)"),
@@ -265,8 +266,8 @@ fn viewer_has_a_single_type_set_and_stays_small() {
         "there is no ?type parameter anymore"
     );
     let len = html.len();
-    // 140 KiB until 0.6.0, when the issue keys and their comparison were added.
-    assert!(len <= 144 * 1024, "the viewer weighs {len} B (cap 144 KiB)");
+    // 140 KiB until 0.6.0 (issue keys and their comparison), 144 KiB until the panel of checks.
+    assert!(len <= 156 * 1024, "the viewer weighs {len} B (cap 156 KiB)");
 }
 
 #[test]
@@ -404,19 +405,17 @@ fn viewer_shows_optional_cwe_and_has_forced_colors_rules() {
     assert!(html.contains("@media (forced-colors:active)"));
 }
 
-/// #18: findings with `authenticated: true` carry a visible marker in both the grouped rows and the clean list.
+/// #18: findings with `authenticated: true` carry a visible marker in the rows of every group.
 #[test]
 fn viewer_marks_findings_seen_through_the_credential() {
     let html = viewer();
     assert!(html.contains("function authNote(f)"));
+    // Every group, the clean one included, draws its checks with row().
     assert!(
         html.contains("authNote(f) ? el('span', 'why', authNote(f)) : null"),
-        "grouped rows do not show the marker"
+        "the rows do not show the marker"
     );
-    assert!(
-        html.contains("(authNote(x.f) ? ' · ' + authNote(x.f) : '')"),
-        "the clean list does not show the marker"
-    );
+    assert!(html.contains("ul.append(row(x))"));
 }
 
 #[test]
@@ -554,11 +553,7 @@ fn viewer_empty_and_error_states_have_no_meter_and_share_one_command() {
         !html.contains("box.append(gauge("),
         "the error state has no gauge"
     );
-    assert!(
-        html.matches("sentihelx scan URL --format json --report sentihelx-report.json")
-            .count()
-            >= 2
-    );
+    assert!(html.matches("sentihelx scan URL --format json").count() >= 2);
 }
 
 #[test]
@@ -777,10 +772,13 @@ const m = src.match(/<script>([\s\S]*?)<\/script>/);
 const tags = new Set();
 const markup = [];
 class Node {
-  constructor(tag, text) { this.tag = tag; this.text = text; this.children = []; }
+  constructor(tag, text) { this.tag = tag; this.text = text; this.children = []; this.on = {}; }
+  addEventListener(type, fn) { this.on[type] = fn; }
+  scrollIntoView() { this.scrolled = true; }
+  all(test, out = []) { if (test(this)) out.push(this); for (const c of this.children) c.all(test, out); return out; }
   append(...c) { this.children.push(...c); }
   replaceChildren(...c) { this.children = c; }
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
   focus() {}
   set textContent(v) { this.children = [new Node('#text', String(v))]; }
   set innerHTML(v) { markup.push(v); }
@@ -839,6 +837,38 @@ for (const bad of ['abc', 5, null, true, { length: 1 }, [1, null, {}, { toString
     t = render(report({ issues: bad }, baseline({ issues_compared: 'no' }, { new: bad, fixed: bad, not_comparable: bad })));
     check('malformed ' + JSON.stringify(bad), !t.includes('Issues') && !t.some((s) => s.startsWith('new:') || s.startsWith('INVALID') || s.includes('no issue keys')), t);
   } catch (e) { fails.push('malformed ' + JSON.stringify(bad) + ' throws ' + e.message); }
+}
+// The panel: one lamp per check in report order, and each one opens its own row, inside the clean list too.
+{
+  mounts = {};
+  const mixed = report({});
+  mixed.findings = [
+    finding({ id: 'ok#1', test_id: 'ok', vulnerable: false, verdict: 'OK: fine', authenticated: true }),
+    finding({ id: 'low#1', test_id: 'low', severity: 'low', verdict: 'VULNERABLE: seen | a note' }),
+    finding({ id: 'nr#1', test_id: 'nr', status: 'not_run', vulnerable: false, verdict: '', status_reason: 'why' }),
+    finding({ id: 'crit#1', test_id: 'crit', severity: 'critical', label: 'needs_review', source: 'llm_unavailable' }),
+  ];
+  api.renderReport(mixed);
+  const root = mounts.report;
+  const lamps = root.all((n) => n.tag === 'button');
+  const seen = lamps.map((b) => b.className + ' ' + b.texts().join('/'));
+  check('lamps', seen.join() === 'lamp clean top ok/Clean,lamp action low/Requires action/low,lamp noverdict top nr/Not run/high,lamp review top crit/To review/critical', seen);
+  const rows = root.all((n) => n.className === 'row');
+  const named = (id) => rows.find((n) => n.texts().includes(id + '#1 \u00b7 c' + (id === 'crit' ? ' \u00b7 source llm_unavailable \u00b7 raw label needs_review' : '')));
+  const box = root.all((n) => n.className === 'cleanbox')[0];
+  check('worst comes open', rows.filter((n) => n.open).length === 1 && named('low').open, rows.map((n) => n.open));
+  check('clean starts closed', box.open === false, box.open);
+  check('open row marks its lamp', lamps[1]['aria-expanded'] === 'true', lamps[1]['aria-expanded']);
+  lamps[0].on.click();
+  check('clean lamp opens its row and the list', box.open && named('ok').open && named('ok').scrolled, [box.open, named('ok').open]);
+  lamps[3].on.click();
+  check('review lamp opens its row', named('crit').open && !named('nr').open, rows.map((n) => n.open));
+  named('low').open = false;
+  named('low').on.toggle();
+  check('lamp follows its row', lamps[1]['aria-expanded'] === 'false' && lamps[2]['aria-expanded'] === 'false', lamps.map((b) => b['aria-expanded']));
+  t = root.texts();
+  check('credential marker in the clean list', t.includes('Sent with the target credential'), t);
+  check('verdict and its notes', t.includes('seen') && t.includes('a note') && t.includes('Not run: why'), t);
 }
 check('markup', markup.length === 0 && !['img', 'script', 'iframe'].some((x) => tags.has(x)), [markup, [...tags]]);
 console.log(fails.length ? 'FAIL issues: ' + fails.join(' | ') : 'issues: OK');
