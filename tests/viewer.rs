@@ -201,7 +201,7 @@ fn viewer_primary_group_outweighs_the_rest() {
 #[test]
 fn viewer_microcopy_hides_codes_and_tells_how_to_generate_a_report() {
     let html = viewer();
-    assert!(html.contains("sentihelx scan URL --format json"));
+    assert!(html.contains("sentihelx scan URL --format json --report sentihelx-report.json"));
     assert!(html.contains("writes sentihelx-report.json"));
     assert!(html.contains("not in the baseline"));
     assert!(
@@ -553,7 +553,7 @@ fn viewer_empty_and_error_states_have_no_meter_and_share_one_command() {
         !html.contains("box.append(gauge("),
         "the error state has no gauge"
     );
-    assert!(html.matches("sentihelx scan URL --format json").count() >= 2);
+    assert!(html.matches("sentihelx scan URL --format json --report sentihelx-report.json").count() >= 2);
 }
 
 #[test]

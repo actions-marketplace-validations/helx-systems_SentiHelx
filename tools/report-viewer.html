@@ -16,7 +16,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-awNBTZzPLaLnw3aeHrzq9mOeegI21A5/NEpFpCezP1Y='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zxlgEzdiJ/TUCozuskXgUaN2u0QfcIqpDcKVXPpglzw='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- CSP: script and stylesheet are pinned by hash. After editing the script or the stylesheet, cargo test --test viewer prints the expected hash; put it in script-src or style-src. No unsafe-inline: there are no style attributes or script-written styles, and no report data reaches HTML. .gitattributes forces LF so the hash does not change with CRLF. -->
 <meta name="color-scheme" content="dark light">
 <title>sentihelx, report viewer</title>
@@ -318,7 +318,7 @@ button.lamp.noverdict:hover{background:var(--hover)}
         <p>SentiHelx runs 12 low-impact security checks against a site you own and writes down what is misconfigured. This page opens that report: what was found, the evidence and the fix.</p>
         <label class="btn primary" id="pick">Choose file<input type="file" accept=".json,application/json" aria-label="Choose file, JSON report"></label>
         <p class="make">No report yet? This command writes sentihelx-report.json:</p>
-        <p class="command" tabindex="0">sentihelx scan URL --format json</p>
+        <p class="command" tabindex="0">sentihelx scan URL --format json --report sentihelx-report.json</p>
         <p class="fineprint privacy">Read in this browser. Nothing goes out to the network. Accepted schema: sentihelx.report/1.</p>
       </section>
       <section class="dropzone" id="error" role="alert" hidden></section>
@@ -351,7 +351,7 @@ button.lamp.noverdict:hover{background:var(--hover)}
 // All report text enters through createTextNode: no HTML is built from data.
 const SCHEMA = 'sentihelx.report/1';
 const MAX_BYTES = 4 * 1024 * 1024;
-const REPORT_COMMAND = 'sentihelx scan URL --format json';
+const REPORT_COMMAND = 'sentihelx scan URL --format json --report sentihelx-report.json';
 const SEV = {
   low: { n: 1, txt: 'LOW', one: 'low', many: 'low' },
   medium: { n: 2, txt: 'MEDIUM', one: 'medium', many: 'medium' },
