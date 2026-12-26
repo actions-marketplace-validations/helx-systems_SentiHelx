@@ -4,6 +4,18 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Changed
+
+- The report viewer opens on a panel with one lamp per check, next to the verdict; the critical and high ones that require action are the brightest. Selecting a lamp opens its evidence and its fix, and the most severe finding starts open. On a wide screen the evidence and the fix sit side by side.
+- The report viewer says `12 vulnerable to review by hand` when there was no LLM triage. It used to say `12 to review by hand`, without the color it keeps for problems, although `--fail-on` counts those findings.
+- Before a report is loaded, the viewer lists the question behind each of the 12 checks.
+- When no check finished and all of them give the same reason, the viewer says it once at the top.
+
+### Fixed
+
+- The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.
+- In forced-colors mode, the severity counts at the top of the viewer showed as empty gauges.
+
 ## [0.6.0] - 2026-12-22
 
 ### Upgrading from 0.5.1
