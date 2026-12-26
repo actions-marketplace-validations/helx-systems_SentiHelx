@@ -881,3 +881,39 @@ fn viewer_shows_issue_keys_as_text_and_reports_without_them_as_before() {
     };
     assert!(stdout.contains("issues: OK"), "{stdout}");
 }
+
+/// The empty state lists the checks by hand: it must follow the catalog, in the same order and with the same severity.
+#[test]
+fn viewer_empty_panel_follows_the_catalog() {
+    let html = viewer();
+    let between = |text: &str, open: &str| -> String {
+        let at = text
+            .find(open)
+            .unwrap_or_else(|| panic!("{open} is missing: {text}"))
+            + open.len();
+        text[at..at + text[at..].find('<').unwrap()].to_string()
+    };
+    let shown: Vec<(String, String)> = html
+        .lines()
+        .filter(|l| l.contains("class=\"lamp ask\""))
+        .map(|l| {
+            assert!(between(l, "class=\"q\">").ends_with('?'), "{l}");
+            (between(l, "class=\"id\">"), between(l, "class=\"level\">"))
+        })
+        .collect();
+    let text = std::fs::read_to_string(root().join("catalog.toml")).unwrap();
+    let catalog: toml::Table = toml::from_str(&text).unwrap();
+    let expected: Vec<(String, String)> = catalog["test"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            let field = |k: &str| t[k].as_str().unwrap().to_string();
+            (field("id"), field("severity"))
+        })
+        .collect();
+    assert_eq!(shown, expected);
+    let n = expected.len();
+    assert!(html.contains(&format!("The {n} questions it asks")));
+    assert!(html.contains(&format!("runs {n} low-impact security checks")));
+}
