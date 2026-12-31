@@ -835,6 +835,12 @@ impl<'a> Ctx<'a> {
         };
         let second = self.exec(log, "GET", &other, headers)?.status;
         if second == status {
+            // The app broke, maybe halfway through the scan: as incomplete as a 502, not a check that does not apply.
+            if status == 500 {
+                return Err(Stop::Degraded(
+                    "the whole site answers 500: the app is broken, or broke during the scan. Fix it or restart it, then scan again".into(),
+                ));
+            }
             if matches!(status, 404 | 410) {
                 return Err(Stop::NotRun(format!(
                     "the whole site answers {status}: no page probed exists, so it may be down or not deployed. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers"
@@ -7806,7 +7812,7 @@ path_template = \"/r/{id}\"",
     ];
 
     #[test]
-    fn runner_a_401_or_500_on_the_whole_site_is_not_run() {
+    fn runner_a_401_on_the_whole_site_is_not_run_and_a_500_is_degraded() {
         for status in [401, 500] {
             let fx = spawn(move |_| reply(status, &[], "wall"));
             for (check, method, path) in
@@ -7815,8 +7821,15 @@ path_template = \"/r/{id}\"",
                     .chain([("cors_matrix", "OPTIONS", "path = \"/api/*\"")])
             {
                 let f = run_one(check, method, path, &fx, None);
-                let Status::NotRun(why) = &f.status else {
-                    panic!("{check} {status}: {:?} {}", f.status, f.evidence)
+                let why = match &f.status {
+                    Status::NotRun(why) if status == 401 => why,
+                    Status::Degraded(why) if status == 500 => why,
+                    // A 500 on the protected path alone already says the check did not run.
+                    Status::NotRun(why) if check == "auth_bypass_baseline" => {
+                        assert!(why.contains("500"), "{why}");
+                        continue;
+                    }
+                    other => panic!("{check} {status}: {other:?} {}", f.evidence),
                 };
                 assert!(why.contains("whole site"), "{check}: {why}");
             }
