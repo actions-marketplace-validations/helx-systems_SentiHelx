@@ -1,7 +1,7 @@
 //! What the README promises about `sentihelx demo`, run for real, and that `scripts/demo_target.py` still gives the same.
 //! In CI Python and Node are mandatory; elsewhere a test without them passes without running (`--nocapture` says so).
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -65,30 +65,25 @@ impl Drop for Demo {
 
 impl Demo {
     fn start(python: &str, fixed: bool) -> Demo {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let mut command = Command::new(python);
-        command
+        // The server takes its own port: one picked here could go to another test before it starts.
+        let mut server = Command::new(python)
             .arg(root().join("scripts").join("demo_target.py"))
-            .args(["--port", &port.to_string()])
+            .args(["--port", "0"])
             .args(fixed.then_some("--fixed"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let demo = Demo {
-            server: command.spawn().unwrap(),
-            url: format!("http://127.0.0.1:{port}"),
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        let stdout = server.stdout.take().unwrap();
+        BufReader::new(stdout).read_line(&mut ready).unwrap();
+        let url = ready.split_once("listening on ").map(|(_, url)| url.trim());
+        let url = url.unwrap_or_else(|| panic!("the demo did not start: {ready:?}"));
+        Demo {
+            url: url.to_owned(),
+            server,
             dir: tempfile::tempdir().unwrap(),
-        };
-        for _ in 0..200 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return demo;
-            }
-            std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("the demo does not listen on {port}");
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -163,8 +158,9 @@ fn readme_explains_messages_that_exist() {
     let unlisted = demo.run(&["scan", &demo.url, "--yes"]);
     demo.init();
     let scanned = demo.run(&["scan", &demo.url, "--yes"]);
-    demo.server.kill().unwrap();
-    demo.server.wait().unwrap();
+    // Port 1: nobody listens there, and no parallel test can be given it as a free port.
+    demo.url = "http://127.0.0.1:1".to_owned();
+    demo.init();
     let refused = demo.run(&["scan", &demo.url, "--yes", "--only", "headers"]);
     // A server that takes the connection and never answers.
     let mute = TcpListener::bind("127.0.0.1:0").unwrap();

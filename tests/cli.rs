@@ -1664,13 +1664,8 @@ fn fail_on_incomplete_scan_exits_5() {
 
 #[test]
 fn fail_on_with_an_unreachable_target_exits_5_not_0() {
-    // Bind and drop: the port is free and nothing listens on it, so every check ends NotRun.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let env = Env::new(port, false);
+    // Port 1: nobody listens there, and no parallel test can be given it as a free port.
+    let env = Env::new(1, false);
     let o = env.scan(&env.url(), &["--yes", "--fail-on", "critical"], &[]);
     assert_eq!(code(&o), 5, "{}{}", out(&o), err(&o));
     assert!(
