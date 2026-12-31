@@ -148,6 +148,7 @@ const cases = {
       ['broken JSON', file('{"schema":'), 'That is not valid JSON', 'truncated'],
       ['another schema', file({ ...report([]), schema: 'sentihelx.report/2' }), 'Not a report this viewer understands', 'Schema read: sentihelx.report/2'],
       ['a finding off the contract', file(report([finding({ test_id: 'a', severity: 'grave' })])), 'Not a report this viewer understands', 'Finding 1 does not meet the contract (field severity)'],
+      ['a text that is not text', file(report([finding({ test_id: 'a', impact: {} })])), 'Not a report this viewer understands', 'Finding 1 does not meet the contract (field optional text)'],
       ['too large', file('{}', 5 * 1024 * 1024), 'The file is too large', '5.0 MiB and the limit is 4 MiB'],
       ['unreadable', { size: 1, text: async () => { throw new Error('gone'); } }, 'Could not read the file', 'would not open it']
     ];
@@ -208,7 +209,7 @@ const cases = {
   // ---------- a finding ----------
   async finding() {
     const full = finding({
-      test_id: 'exposed-files', severity: 'high', verdict: 'VULNERABLE: /.env answers | first note | second note', rationale: 'the LLM says why', fix: 'do this', manual_check: 'try that',
+      test_id: 'exposed-files', severity: 'high', verdict: 'VULNERABLE: /.env answers | first note | second note', rationale: 'the LLM says why', impact: 'this can happen', fix: 'do this', manual_check: 'try that',
       limits: 'cannot tell those', reference: 'https://ref.example', cwe: 'CWE-538', issues: ['/.env', '/.git/HEAD'], authenticated: true
     });
     let page = await load(report([full, clean({ test_id: 'quiet' }), unfinished('not_run', { test_id: 'skipped' }), unfinished('timed_out', { test_id: 'slow' }), unfinished('degraded', { test_id: 'cut' })]));
@@ -222,11 +223,11 @@ const cases = {
     check('three of four segments lit', gauge.children.filter((s) => s.className === 'seg l').length === 3 && gauge.children.length === 4, gauge.children.map((s) => s.className));
     check('the gauge is not read aloud: the words are', page.report().all((n) => n.className.startsWith('gauge')).every((g) => g.getAttribute('aria-hidden') === 'true'), 'aria-hidden');
     for (const [caption, value] of [
-      ['What it found', '/.env answers first note second note'], ['Issues', '/.env, /.git/HEAD'], ['Rationale', 'the LLM says why'], ['How to fix', 'do this'],
+      ['What it found', '/.env answers first note second note'], ['Issues', '/.env, /.git/HEAD'], ['Rationale', 'the LLM says why'], ['Why it matters', 'this can happen'], ['How to fix', 'do this'],
       ['Check it by hand', 'try that'], ['What it cannot tell', 'cannot tell those'], ['Label', 'Confirmed by the LLM'], ['Reference', 'https://ref.example'], ['CWE', 'CWE-538'],
       ['Id and source', 'exposed-files#1 · cat · source llm']
     ]) check(caption, field(page, 'exposed-files', caption) === value, field(page, 'exposed-files', caption));
-    for (const caption of ['Issues', 'Rationale', 'How to fix', 'Reference', 'CWE']) check('no empty ' + caption, field(page, 'quiet', caption) === null, field(page, 'quiet', caption));
+    for (const caption of ['Issues', 'Rationale', 'Why it matters', 'How to fix', 'Reference', 'CWE']) check('no empty ' + caption, field(page, 'quiet', caption) === null, field(page, 'quiet', caption));
     has('why it did not run', summary(page, 'skipped').seen, 'Not run: reason of skipped');
     has('why it timed out', summary(page, 'slow').seen, 'Timed out: reason of slow');
     has('why it was degraded', summary(page, 'cut').seen, 'Degraded run: reason of cut');
