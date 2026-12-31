@@ -264,6 +264,8 @@ fn secrets(target: &Target) -> Vec<String> {
         }
     }
     out.retain(|s| !s.is_empty());
+    out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -290,7 +292,8 @@ fn pre_scrub(text: &str, secrets: &[String]) -> String {
                     bytes
                         .windows(needle.len())
                         .enumerate()
-                        .filter(|(_, window)| window == needle)
+                        // The first byte rules out most of them, and a hostile response has many.
+                        .filter(|(_, window)| window[0] == needle[0] && window == needle)
                         .map(|(at, _)| (origin[at].0, origin[at + needle.len() - 1].1))
                         // A value left short once its own escapes are undone would mask ordinary text.
                         .filter(|(start, end)| {
@@ -5800,14 +5803,15 @@ http_requests_total{user=\"u-secret\"} 7
 
     #[test]
     fn runner_secrets_are_the_value_its_pairs_and_their_long_values() {
-        let t = auth_of("sid=abc123XYZ; a=1", (IdentityType::Bearer, "tok"));
+        let t = auth_of("sid=abc123XYZ; a=1; a=1", (IdentityType::Bearer, "tok"));
+        // Each one once: the time to mask a response grows with them.
         assert_eq!(
             secrets(&t),
             [
-                "sid=abc123XYZ; a=1",
-                "sid=abc123XYZ",
-                "abc123XYZ",
                 "a=1",
+                "abc123XYZ",
+                "sid=abc123XYZ",
+                "sid=abc123XYZ; a=1; a=1",
                 "tok"
             ]
         );

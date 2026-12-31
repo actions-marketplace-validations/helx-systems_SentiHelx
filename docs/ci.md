@@ -66,7 +66,7 @@ jobs:
       contents: read
       security-events: write # upload-sarif
     env:
-      SENTIHELX_VERSION: v0.6.0
+      SENTIHELX_VERSION: v0.6.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,7 +124,7 @@ sentihelx:
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
-    SENTIHELX_VERSION: v0.6.0
+    SENTIHELX_VERSION: v0.6.1
     SENTIHELX_CRED_STAGING: $STAGING_TOKEN
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
