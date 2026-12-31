@@ -4,14 +4,26 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Upgrading from 0.6.0
+
+A CI job that is green today can turn red:
+
+- A check that used to say `OK` on an error page is now `not_run`: any answer of 400 or more (a 403 from a WAF, a 404 from a missing deploy) and a 5xx on the protected path of `auth-bypass-admin`. If no check ran, `--fail-on` exits 5. Point `[target.paths]` at pages of the app that answer 2xx; an API with no page at `/` sets `[target.paths] headers-security-basic` to one that does. From a CI runner that a WAF blocks, let the runner through.
+- A status from 520 to 530 makes a check `degraded`, which exits 5 at or above the threshold.
+
 ### Changed
 
 - The report viewer opens on a panel with one lamp per check, next to the verdict; the critical and high ones that require action are the brightest. Selecting a lamp opens its evidence and its fix, and the most severe finding starts open. On a wide screen the evidence and the fix sit side by side.
 - The report viewer says `12 vulnerable to review by hand` when there was no LLM triage. It used to say `12 to review by hand`, without the color it keeps for problems, although `--fail-on` counts those findings.
 - Before a report is loaded, the viewer lists the question behind each of the 12 checks.
 - When no check finished and all of them give the same reason, the viewer says it once at the top.
+- A full scan sends a few more requests: when a check gets an answer of 400 or more, it asks a second page to tell whether the whole site answers that.
 
 ### Fixed
+
+- A wall or an outage no longer gives `OK` or `fixed`: with the whole site answering 403, 404, 400, 501 or any other error, the checks are `not_run`, and a 520 to 530 (Cloudflare not reaching the origin) is `degraded`.
+- The headers and cookies of an error page are no longer judged as the app's: a finding stands, anything else is `not_run`.
+- `auth-bypass-admin` is `not_run`, not `OK`, when the protected path answers a 5xx.
 
 - The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.
 - In forced-colors mode, the severity counts at the top of the viewer showed as empty gauges.

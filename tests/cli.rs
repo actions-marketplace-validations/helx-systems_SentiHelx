@@ -4107,7 +4107,7 @@ fn scan_with_base_path_sends_every_request_below_the_prefix() {
     let o = env.scan(&env.url(), &["--yes"], &[]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     let lines = request_lines(&t);
-    assert_eq!(lines.len(), 26, "{lines:?}");
+    assert_eq!(lines.len(), 29, "{lines:?}");
     assert!(
         lines
             .iter()
