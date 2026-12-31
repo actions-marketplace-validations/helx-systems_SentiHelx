@@ -418,8 +418,9 @@ fn viewer_styles_keep_what_a_past_bug_or_a_keyboard_needs() {
     };
     // Without it, the empty, error and report screens show at once.
     assert!(rule(&css, "[hidden]").contains("display:none!important"));
-    // The command made the page wider than a phone, and so did the row of severities.
-    assert!(rule(&css, ".command").contains("overflow-x:auto"));
+    // The command made the page wider than a phone, and so did the row of severities. It wraps, so all of it is read.
+    assert!(rule(&css, ".command").contains("overflow-wrap:anywhere"));
+    assert!(!rule(&css, ".command").contains("nowrap"));
     assert!(!css.contains("max-content)"));
     assert!(rule(&css, "\n:focus-visible").contains("outline:2px solid"));
     // Forced colors drop backgrounds: the gauges looked empty.
@@ -515,13 +516,13 @@ t = render(report({ issues: [] }, baseline({ issues_compared: true }, {})));
 check('compared by key', !t.includes('Issues') && !t.some((s) => s.includes('no issue keys')), t);
 
 t = render(report({ issues: ['x'] }, baseline({}, { class: 'persisting' })));
-check('persisting is excused', t.includes('For --fail-on, counting what is not persisting in the comparison above: ') && t.includes('high 0') && t.some((s) => s.includes('left probes without an answer')), t);
+check('persisting is excused', t.includes('For --fail-on, at each severity or above, without what persists since the baseline: ') && t.includes('high 0') && t.some((s) => s.includes('left probes without an answer')), t);
 t = render(report({}));
-check('no baseline', t.includes('If you use --fail-on: ') && t.includes('high 1') && !t.some((s) => s.includes('not persisting') || s.includes('left probes')), t);
+check('no baseline', t.includes('If you use --fail-on, at each severity or above: ') && t.includes('high 1') && !t.some((s) => s.includes('not persisting') || s.includes('left probes')), t);
 
 for (const status of ['not_run', 'timed_out']) {
   t = render(report({ status, vulnerable: false }));
-  check('no check ran: ' + status, t.some((s) => s.startsWith('End of report. No check ran: --fail-on exits with code 5.')) && !t.some((s) => s.includes('Nothing requires') || s.includes('do not change the exit code') || s.includes('If you use --fail-on')), t);
+  check('no check ran: ' + status, t.some((s) => s.startsWith('End of report. No check finished: --fail-on exits with code 5.')) && !t.some((s) => s.includes('Nothing requires') || s.includes('do not change the exit code') || s.includes('If you use --fail-on')), t);
 }
 
 for (const bad of ['abc', 5, null, true, { length: 1 }, [1, null, {}, { toString: null }, ['x']]]) {
@@ -550,14 +551,15 @@ for (const bad of ['abc', 5, null, true, { length: 1 }, [1, null, {}, { toString
   const box = root.all((n) => n.className === 'cleanbox')[0];
   check('worst comes open', rows.filter((n) => n.open).length === 1 && named('low').open, rows.map((n) => n.open));
   check('clean starts closed', box.open === false, box.open);
-  check('open row marks its lamp', lamps[1]['aria-expanded'] === 'true', lamps[1]['aria-expanded']);
+  check('open row marks its lamp', lamps[1]['data-open'] === 'true', lamps[1]['data-open']);
+  check('a lamp is a jump, not a disclosure', lamps.every((b) => !('aria-expanded' in b)), lamps.map((b) => b['aria-expanded']));
   lamps[0].on.click();
   check('clean lamp opens its row and the list', box.open && named('ok').open && named('ok').scrolled, [box.open, named('ok').open]);
   lamps[3].on.click();
   check('review lamp opens its row', named('crit').open && !named('nr').open, rows.map((n) => n.open));
   named('low').open = false;
   named('low').on.toggle();
-  check('lamp follows its row', lamps[1]['aria-expanded'] === 'false' && lamps[2]['aria-expanded'] === 'false', lamps.map((b) => b['aria-expanded']));
+  check('lamp follows its row', lamps[1]['data-open'] === 'false' && lamps[2]['data-open'] === 'false', lamps.map((b) => b['data-open']));
   t = root.texts();
   check('credential marker in the clean list', t.includes('Sent with the target credential'), t);
   check('verdict and its notes', t.includes('seen') && t.includes('a note') && t.includes('Not run: why'), t);

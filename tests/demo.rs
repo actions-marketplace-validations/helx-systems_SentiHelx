@@ -288,48 +288,68 @@ fn the_python_demo_gives_the_same_as_the_built_in_one() {
     }
 }
 
-/// The command the viewer gives to generate a report writes one that the viewer opens. A `--report` lost in the page, or
-/// a format the viewer does not read, fails here.
+/// Each command the viewer shows writes a report that the viewer opens: first the demo, which needs no site, then the
+/// scan. A `--report` lost in the page, or a format the viewer does not read, fails here.
 #[test]
 fn viewer_opens_what_the_command_it_shows_writes() {
     let (Some(python), Some(node)) = (found(&["python3", "python"]), found(&["node"])) else {
         return;
     };
     let page = read("tools/report-viewer.html");
-    let from = page.find("<p class=\"command\"").unwrap();
-    let shown = &page[from..][page[from..].find('>').unwrap() + 1..];
-    let shown = &shown[..shown.find('<').unwrap()];
+    let shown: Vec<&str> = page
+        .split("<p class=\"command")
+        .skip(1)
+        .map(|from| &from[from.find('>').unwrap() + 1..from.find('<').unwrap()])
+        .collect();
+    let [built_in_demo, scan] = shown[..] else {
+        panic!("the demo and the scan commands, in that order: {shown:?}");
+    };
+    assert!(
+        built_in_demo.starts_with("sentihelx demo "),
+        "{built_in_demo}"
+    );
+    assert!(scan.contains(" --report "), "{scan}");
 
     let demo = Demo::start(python, false);
     demo.init();
-    let mut args: Vec<_> = shown
-        .split(' ')
-        .map(|word| if word == "URL" { &demo.url } else { word })
-        .collect();
-    assert_eq!(args.remove(0), "sentihelx");
-    let out = demo.run(&[&args[..], &["--yes"]].concat());
-    assert!(out.status.success(), "{shown}: {out:?}");
-    let written: Vec<PathBuf> = std::fs::read_dir(demo.dir.path())
-        .unwrap()
-        .map(|f| f.unwrap().path())
-        .filter(|f| !f.ends_with("targets.toml"))
-        .collect();
-    let [report] = &written[..] else {
-        panic!("{shown} wrote {written:?}");
-    };
+    let empty = tempfile::tempdir().unwrap();
+    for (command, dir, found) in [
+        (built_in_demo, empty.path(), 12),
+        (scan, demo.dir.path(), 10),
+    ] {
+        let mut args: Vec<&str> = command
+            .split(' ')
+            .skip(1)
+            .map(|word| if word == "URL" { &demo.url } else { word })
+            .collect();
+        if command == scan {
+            args.push("--yes");
+        }
+        let out = run_in(dir, &args);
+        assert!(out.status.success(), "{command}: {out:?}");
+        let written: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|f| !f.ends_with("targets.toml"))
+            .collect();
+        let [report] = &written[..] else {
+            panic!("{command} wrote {written:?}");
+        };
 
-    let out = Command::new(node)
-        .arg(root().join("tests").join("viewer_page.mjs"))
-        .arg(root().join("tools").join("report-viewer.html"))
-        .arg(report)
-        .arg("opens")
-        .output()
-        .unwrap();
-    let seen = String::from_utf8_lossy(&out.stdout);
-    // Without an LLM, every finding is left for a person.
-    assert!(
-        seen.contains("headline: 10 vulnerable to review by hand") && seen.contains("checks OK"),
-        "{shown}: {seen}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        let out = Command::new(node)
+            .arg(root().join("tests").join("viewer_page.mjs"))
+            .arg(root().join("tools").join("report-viewer.html"))
+            .arg(report)
+            .arg("opens")
+            .output()
+            .unwrap();
+        let seen = String::from_utf8_lossy(&out.stdout);
+        // Without an LLM, every finding is left for a person.
+        let headline = format!("headline: {found} vulnerable to review by hand");
+        assert!(
+            seen.contains(&headline) && seen.contains("checks OK"),
+            "{command}: {seen}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

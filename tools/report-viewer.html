@@ -10,14 +10,13 @@ SHAPE     Single 2px radius. Elevation by tonal step (ground, surface, press); n
 MOTION    One moment: a 120 ms fade when opening a detail. None with reduced-motion.
 SIGNATURE The annunciator panel: one lamp per check, in catalog order, so a check keeps its place from one run to the next. Every lamp carries the 4-segment severity gauge, which also measures the verdict and the rows: shape and text, never color alone.
 AMBER     Requires action: solid when critical or high, tinted when medium or low, so the panel shows what to fix first. Outline without fill: the check came out vulnerable and nobody triaged it. All of them count for --fail-on, so all are amber. Everything else is neutral, dashed when there is no verdict.
-CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber only for what came out vulnerable, and zero eyebrows, italic serif or cream. 2) Stepped segments would look like a wifi signal: that is why they are equal. 3) No colored side bar (side-tab): severity is said by the gauge and the word. 4) v1 was a 46rem document: without an LLM it never lit its signal and it hid the evidence behind twelve clicks. v2 puts the verdict and every check on the first screen and opens the worst finding.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-33/R8oOLE+V1PHl9ERuuhJQo5xFBef+RqQJe1AYYOT4='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<!-- CSP: script and stylesheet are pinned by hash. After editing the script or the stylesheet, cargo test --test viewer prints the expected hash; put it in script-src or style-src. No unsafe-inline: there are no style attributes or script-written styles, and no report data reaches HTML. .gitattributes forces LF so the hash does not change with CRLF. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-bw6h7c8iREaRs3+WowQVM+qBzuW2tWKKH7D1phz3JNQ='; style-src 'sha256-xyfi7+Hku6umVuuxvWIuq8g7szxF1wrVOruVE9HSwks='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- CSP: script and stylesheet are pinned by hash; cargo test --test viewer prints the expected ones. No unsafe-inline. -->
 <meta name="color-scheme" content="dark light">
 <title>sentihelx, report viewer</title>
 <style>
@@ -33,7 +32,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
   --ground:#081113; --surface:#0f1a1d; --hover:#1b3237; --press:#213d43; --panel:#0f1a1d;
   --text:#e1eaec; --muted:#a5b5b9;
   --rule:#26373b; --control:#7a939a;
-  --signal:#faab3f; --on-signal:#081113; --tint:#33291a; --sevtxt:var(--signal);
+  --signal:#faab3f; --on-signal:#081113; --tint:#33291a; --mix:50%; --sevtxt:var(--signal);
   --f-text:"B612",Charter,"Iowan Old Style",Georgia,serif;
   --f-mono:"Spline Sans Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
   --f-display:"Barlow Condensed",Charter,Georgia,serif;
@@ -51,7 +50,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
     --ground:#eee4cf; --surface:#f6efe1; --hover:#e6dcc7; --press:#ddd2bb; --panel:#d3c8b0;
     --text:#1f1a10; --muted:#4b4332;
     --rule:#cdc3af; --control:#74674f;
-    --signal:#9b4b00; --on-signal:#f6efe1; --tint:#f1e2c9; --sevtxt:var(--text);
+    --signal:#9b4b00; --on-signal:#f6efe1; --tint:#f1e2c9; --mix:75%; --sevtxt:var(--text);
   }
 }
 @media (max-width:599px){:root{--sec:40px}}
@@ -103,7 +102,7 @@ body[data-dragging]::after{content:"";position:fixed;inset:0;border:4px solid va
 .note,.muted{color:var(--muted)}
 .fineprint{font:400 .8125rem/1.5 var(--f-mono);color:var(--muted);overflow-wrap:anywhere}
 .dropzone .privacy{margin-top:auto;padding-top:var(--i4)}
-.command{display:block;min-width:0;max-width:100%;white-space:nowrap;overflow-x:auto;user-select:all;padding:var(--i2) var(--i3);border:1px solid var(--rule);border-radius:var(--r);background:var(--ground);font:400 .8125rem/1.5 var(--f-mono);color:var(--text)}
+.command{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;user-select:all;padding:var(--i3);border:1px solid var(--rule);border-radius:var(--r);background:var(--ground);font:400 .8125rem/1.5 var(--f-mono);color:var(--text)}
 .dropzone .reason{font-family:var(--f-mono);font-size:.8125rem;color:var(--signal);overflow-wrap:anywhere}
 
 /* Header: the only protagonist */
@@ -140,6 +139,7 @@ body[data-dragging]::after{content:"";position:fixed;inset:0;border:4px solid va
 }
 .lamps>li{display:flex;min-width:0}
 .lamp{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:var(--i1);padding:var(--i3);border:1px solid var(--rule);border-radius:var(--r);background:var(--surface);color:var(--text);font:400 .8125rem/1.4 var(--f-text);text-align:left}
+button.lamp.clean,button.lamp.fp{border-color:var(--control)}
 button.lamp{cursor:pointer;transition:background-color 100ms ease-out,border-color 100ms ease-out}
 button.lamp:hover{background:var(--hover);border-color:var(--text)}
 button.lamp:active{background:var(--press);border-color:var(--text)}
@@ -155,7 +155,7 @@ button.lamp:active{background:var(--press);border-color:var(--text)}
 .lamp.action{background:var(--tint);border-color:var(--signal)}
 .lamp.action .state,.lamp.review .state{color:var(--signal)}
 .lamp.action .level{color:var(--text)}
-.lamp.review{border-color:color-mix(in srgb,var(--signal) 50%,var(--surface))}
+.lamp.review{border-color:color-mix(in srgb,var(--signal) var(--mix),var(--surface))}
 .lamp.review.top{border-color:var(--signal)}
 .lamp.action.top{background:var(--signal);color:var(--on-signal)}
 .lamp.action.top .state,.lamp.action.top .level{color:inherit}
@@ -165,7 +165,7 @@ button.lamp.action.top:hover{background:color-mix(in srgb,var(--signal) 86%,var(
 button.lamp.action.top:active{background:color-mix(in srgb,var(--signal) 74%,var(--text))}
 .lamp.noverdict{background:transparent;border-style:dashed;border-color:var(--control)}
 button.lamp.noverdict:hover{background:var(--hover)}
-.lamp[aria-expanded="true"] .id{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
+.lamp[data-open="true"] .id{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
 .lamp.fp .state,.lamp.clean .state,.lamp.clean .id{color:var(--muted)}
 
 .notice{margin-top:var(--between);color:var(--signal);max-width:40em}
@@ -184,8 +184,8 @@ button.lamp.noverdict:hover{background:var(--hover)}
 .strip li.t{max-width:44rem}
 .strip summary{font:700 1rem/1.3 var(--f-text);color:var(--muted);display:flex;align-items:center;justify-content:space-between;min-height:44px;cursor:pointer;list-style:none;padding-inline:0;border-radius:var(--r)}
 .strip summary::-webkit-details-marker{display:none}
-.strip summary::after{content:"+";font:400 1rem/1 var(--f-mono);color:var(--muted)}
-.strip details[open]>summary::after{content:"\2212"}
+.strip summary::after{content:"+";content:"+"/"";font:400 1rem/1 var(--f-mono);color:var(--muted)}
+.strip details[open]>summary::after{content:"\2212";content:"\2212"/""}
 .strip summary:hover{background:var(--hover)}
 .strip summary:active{background:var(--press)}
 .strip ul{margin-top:var(--i2)}
@@ -202,6 +202,7 @@ button.lamp.noverdict:hover{background:var(--hover)}
 .group.review h2{font:700 1.75rem/1.2 var(--f-text);color:var(--text)}
 .group h2 .count,.cleanbox>summary .count{font:400 .8125rem/1 var(--f-mono);font-variant-numeric:tabular-nums;color:var(--muted);margin-left:var(--i2)}
 .group h2{margin-bottom:var(--i1)}
+.group h2 .count{margin-left:var(--i1)}
 .group.action h2 .count,.group.review h2 .count{color:var(--signal);font-size:1rem}
 .group>.note{margin-bottom:var(--i2);font-size:.8125rem;max-width:44em}
 .group>h2 + .rows{margin-top:var(--i2)}
@@ -209,8 +210,8 @@ button.lamp.noverdict:hover{background:var(--hover)}
 .rows>li{border-bottom:1px solid var(--rule)}
 .row>summary{display:grid;grid-template-columns:auto 1fr auto 1rem;grid-template-areas:"sev . base more" "checkName checkName checkName checkName";align-items:center;column-gap:var(--i3);row-gap:var(--i1);min-height:56px;padding:var(--i3);border-radius:var(--r);cursor:pointer;list-style:none}
 .row>summary::-webkit-details-marker{display:none}
-.row>summary::after{grid-area:more;content:"+";font:400 1rem/1 var(--f-mono);color:var(--muted);text-align:center}
-.row[open]>summary::after{content:"\2212"}
+.row>summary::after{grid-area:more;content:"+";content:"+"/"";font:400 1rem/1 var(--f-mono);color:var(--muted);text-align:center}
+.row[open]>summary::after{content:"\2212";content:"\2212"/""}
 .row>summary:hover{background:var(--hover)}
 .row>summary:active{background:var(--press)}
 .row>summary:focus-visible{outline-offset:-2px}
@@ -267,8 +268,8 @@ button.lamp.noverdict:hover{background:var(--hover)}
 /* Clean (collapsed) */
 .cleanbox>summary{display:flex;align-items:center;min-height:44px;cursor:pointer;list-style:none;padding-inline:0;border-radius:var(--r);border-bottom:1px solid var(--rule)}
 .cleanbox>summary::-webkit-details-marker{display:none}
-.cleanbox>summary::after{content:"+";margin-left:auto;font:400 1rem/1 var(--f-mono);color:var(--muted)}
-.cleanbox[open]>summary::after{content:"\2212"}
+.cleanbox>summary::after{content:"+";content:"+"/"";margin-left:auto;font:400 1rem/1 var(--f-mono);color:var(--muted)}
+.cleanbox[open]>summary::after{content:"\2212";content:"\2212"/""}
 .cleanbox>summary:hover{background:var(--hover)}
 .cleanbox>summary:active{background:var(--press)}
 .cleanbox .rows{border-top:0}
@@ -281,8 +282,8 @@ button.lamp.noverdict:hover{background:var(--hover)}
 .closing .how{margin-top:var(--i2)}
 .closing .how>summary{display:flex;align-items:center;justify-content:space-between;min-height:44px;cursor:pointer;list-style:none;padding-inline:0;border-radius:var(--r);color:var(--muted);font-size:.8125rem}
 .closing .how>summary::-webkit-details-marker{display:none}
-.closing .how>summary::after{content:"+";font:400 1rem/1 var(--f-mono)}
-.closing .how[open]>summary::after{content:"\2212"}
+.closing .how>summary::after{content:"+";content:"+"/"";font:400 1rem/1 var(--f-mono)}
+.closing .how[open]>summary::after{content:"\2212";content:"\2212"/""}
 .closing .how>summary:hover{background:var(--hover)}
 .closing .how>summary:active{background:var(--press)}
 .closing .how .tail{margin-top:0}
@@ -317,11 +318,13 @@ button.lamp.noverdict:hover{background:var(--hover)}
         <h1 id="t-empty">Drop a SentiHelx report here</h1>
         <p>SentiHelx runs 12 low-impact security checks against a site you own and writes down what is misconfigured. This page opens that report: what was found, the evidence and the fix.</p>
         <label class="btn primary" id="pick">Choose file<input type="file" accept=".json,application/json" aria-label="Choose file, JSON report"></label>
-        <p class="make">No report yet? This command writes sentihelx-report.json:</p>
+        <p class="make">No report yet? The demo needs no site or setup and writes sentihelx-demo-report.json:</p>
+        <p class="command try" tabindex="0">sentihelx demo --format json</p>
+        <p class="make">For your own site, this writes sentihelx-report.json:</p>
         <p class="command" tabindex="0">sentihelx scan URL --format json --report sentihelx-report.json</p>
         <p class="fineprint privacy">Read in this browser. Nothing goes out to the network. Accepted schema: sentihelx.report/1.</p>
       </section>
-      <section class="dropzone" id="error" role="alert" hidden></section>
+      <section class="dropzone" id="error" hidden></section>
     </div>
     <section class="panel" aria-labelledby="t-checks">
       <h2 id="t-checks">The 12 questions it asks</h2>
@@ -363,7 +366,7 @@ const LABELS = ['confirmed', 'likely_fp', 'needs_review'];
 const CLASSES = ['new', 'fixed', 'persisting', 'not_comparable'];
 const BASELINE_WORD = { new: 'New', fixed: 'Fixed', persisting: 'Persisting', not_comparable: 'Not comparable' };
 const BASELINE_MEANING = {
-  new: 'not in the baseline, or a problem in it is not',
+  new: 'not vulnerable in the baseline, or vulnerable with a new problem now',
   fixed: 'no longer there',
   persisting: 'already there',
   not_comparable: 'a verdict is missing in one run, or the check could not judge everything this time'
@@ -569,12 +572,12 @@ function runSelfTest() {
     const doc = (fs) => ({ findings: fs, baseline: null });
     const m = analyze(doc([withOpts({ severity: 'critical', status: 'timed_out', vulnerable: false, verdict: '' }), withOpts({ severity: 'critical', status: 'not_run', vulnerable: false, verdict: '' })]));
     const t = endText(m);
-    assert(t.includes('not safe') && !t.includes('Nothing requires') && t.includes('1 check finished without a verdict') && t.includes('and 1 was not run'), t);
+    assert(t.includes('not safe') && !t.includes('Nothing requires') && t.includes('1 check has no verdict') && t.includes('and 1 was not run'), t);
     assert(subtitle(m).includes('1 without a verdict') && subtitle(m).includes('1 not run'), subtitle(m));
     assert(m.incThreshold.critical === 1 && m.notRun === 1 && m.threshold.critical === 0, JSON.stringify([m.incThreshold, m.notRun]));
     assert(endText(analyze(doc([withOpts({ vulnerable: false })]))) === 'End of report. Nothing requires action.', 'truly clean');
     const nr = withOpts({ status: 'not_run', vulnerable: false });
-    assert(endText(analyze(doc([nr]))) === 'End of report. No check ran: --fail-on exits with code 5.', 'no check ran');
+    assert(endText(analyze(doc([nr]))) === 'End of report. No check finished: --fail-on exits with code 5.', 'no check ran');
     assert(endText(analyze(doc([nr, withOpts({ vulnerable: false })]))) === 'End of report. Nothing requires action.', 'one not_run does not change the exit code');
   });
   testCase('--fail-on counts: persisting is excused only by a baseline', () => {
@@ -728,7 +731,7 @@ function row(x) {
   const { f, e, baseClass } = x;
   const sev = SEV[f.severity];
   const withGauge = e.group === 'action' || e.group === 'review' || e.group === 'fp';
-  const sevEl = el('span', 'sev', withGauge ? gauge(sev.n) : gauge(0), withGauge ? sev.txt + ' ' + sev.n + '/4' : sev.txt);
+  const sevEl = el('span', 'sev', withGauge ? gauge(sev.n) : gauge(0), withGauge ? null : el('span', 'sr', 'severity if found: '), withGauge ? sev.txt + ' ' + sev.n + '/4' : sev.txt);
   let why = null;
   if (e.group === 'noverdict') why = STATUS_WORD[f.status] + (f.status_reason ? ': ' + f.status_reason : '');
   // The group note already says why the rest are here.
@@ -783,7 +786,8 @@ function lamp(x) {
   const level = e.group === 'clean' ? null : el('span', 'level', gauge(e.group === 'noverdict' ? 0 : SEV[f.severity].n), el('span', 'word', SEV[f.severity].one));
   const b = el('button', 'lamp ' + e.group + (SEV[f.severity].n > 2 ? ' top' : ''), el('span', 'id', f.test_id), el('span', 'state', GROUP_WORD[e.group] || STATUS_WORD[f.status]), level);
   b.type = 'button';
-  const sync = () => b.setAttribute('aria-expanded', String(Boolean(x.row.open)));
+  // Not aria-expanded: the lamp folds nothing.
+  const sync = () => b.setAttribute('data-open', String(Boolean(x.row.open)));
   x.row.addEventListener('toggle', sync);
   sync();
   b.addEventListener('click', () => {
@@ -800,7 +804,7 @@ function panel(m) {
   if (!all.length) return null;
   const h = el('h2', null, 'Checks in this report');
   h.id = 't-panel';
-  const s = el('section', 'panel', h, el('p', 'note', 'Select one to open its evidence and its fix.'), el('ul', 'lamps', ...all.map(lamp)));
+  const s = el('section', 'panel', h, el('p', 'note', m.g.action.length + m.g.review.length + m.g.fp.length ? 'Select one to open its evidence and its fix.' : m.g.clean.length ? 'Select one to see its result.' : 'Select one to see why it has no verdict.'), el('ul', 'lamps', ...all.map(lamp)));
   s.setAttribute('aria-labelledby', h.id);
   return s;
 }
@@ -810,7 +814,7 @@ function group(key, title, note, list) {
   const id = 'g-' + key;
   const s = el('section', 'group ' + key);
   s.setAttribute('aria-labelledby', id);
-  const h = el('h2', null, title, el('span', 'count', list.length));
+  const h = el('h2', null, title, ' ', el('span', 'count', list.length));
   h.id = id;
   const ul = el('ul', 'rows');
   for (const x of list) ul.append(row(x));
@@ -831,7 +835,11 @@ function cleanGroup(list, open) {
     ul.append(row(x));
   }
   det.append(ul);
-  s.append(det);
+  // For who moves by headings: a summary is not one.
+  const h = el('h2', 'sr', 'Clean checks');
+  h.id = 'g-clean';
+  s.setAttribute('aria-labelledby', h.id);
+  s.append(h, det);
   return s;
 }
 
@@ -871,9 +879,9 @@ function reviewNote(m) {
 function endText(m) {
   const n = m.g.action.length, r = m.g.review.length, inc = m.incomplete;
   const ne = m.notRun;
-  const tail = inc ? ' ' + inc + (inc === 1 ? ' check finished without a verdict (timed out or degraded)' : ' checks finished without a verdict (timed out or degraded)') +
+  const tail = inc ? ' ' + inc + (inc === 1 ? ' check has' : ' checks have') + ' no verdict (timed out or degraded)' +
     (ne ? ' and ' + ne + (ne === 1 ? ' was not run' : ' were not run') : '') + ': not safe.' : '';
-  if (!m.ran) return 'End of report. No check ran: --fail-on exits with code 5.' + tail;
+  if (!m.ran) return 'End of report. No check finished: --fail-on exits with code 5.' + tail;
   if (n > 0) return 'End of report. ' + n + (n === 1 ? ' requires action.' : ' require action.') + tail;
   if (r > 0) return 'End of report. ' + r + ' to review by hand.' + tail;
   if (inc > 0) return 'End of report.' + tail;
@@ -886,12 +894,12 @@ function closing(m) {
   c.append(el('p', 'endnote', endText(m)));
   if (!m.ran) return c;
   const pair = (k) => el('span', 'pair', k + ' ' + m.threshold[k]);
-  c.append(el('p', 'thresholds', m.hasBaseline ? 'For --fail-on, counting what is not persisting in the comparison above: ' : 'If you use --fail-on: ', pair('critical'), ' · ', pair('high'), ' · ', pair('medium'), ' · ', pair('low')));
+  c.append(el('p', 'thresholds', m.hasBaseline ? 'For --fail-on, at each severity or above, without what persists since the baseline: ' : 'If you use --fail-on, at each severity or above: ', pair('critical'), ' · ', pair('high'), ' · ', pair('medium'), ' · ', pair('low')));
   c.append(el('p', 'tail', 'If the chosen threshold has any, the CLI exits with code 4.'));
   if (m.excused) c.append(el('p', 'tail', 'A persisting check that left probes without an answer can still make the CLI exit with code 5; this report does not record that.'));
   if (m.incomplete > 0) {
     const pi = (k) => el('span', 'pair', k + ' ' + m.incThreshold[k]);
-    c.append(el('p', 'thresholds', 'No verdict (timed out or degraded): ', pi('critical'), ' · ', pi('high'), ' · ', pi('medium'), ' · ', pi('low')));
+    c.append(el('p', 'thresholds', 'No verdict (timed out or degraded), at each severity or above: ', pi('critical'), ' · ', pi('high'), ' · ', pi('medium'), ' · ', pi('low')));
     c.append(el('p', 'tail', (m.hasBaseline ? 'If the count above is zero and the threshold reaches any of them' : 'If there are no vulnerable findings and the threshold reaches any of them') + ', the CLI exits with code 5.'));
   }
   if (m.notRun > 0) c.append(el('p', 'tail', 'Checks not run: ' + m.notRun + '. They are not covered. --fail-on exits with code 5 if no check at or above the threshold ran; otherwise they do not change the exit code.'));
@@ -912,7 +920,7 @@ function renderReport(d) {
   mount.replaceChildren();
   const h1 = el('h1', 'headline', el('span', t.num ? 'nw' : null, t.num ? el('span', t.signal ? 'n sig' : 'n', t.num) : null, t.remainder), t.tail ? ' ' : null, t.tail ? el('span', 'nw', t.tail) : null);
   const plate = el('div', 'plate', h1);
-  plate.append(m.g.action.length > 0 ? distribution(m.bySeverity) : t.rev ? distribution(m.bySeverityReview) : mutedDistribution());
+  plate.append(m.g.action.length > 0 ? distribution(m.bySeverity) : t.rev ? distribution(m.bySeverityReview) : m.ran ? mutedDistribution() : el('p', 'sub', 'The scan is incomplete: this does not mean the site is clean.'));
   const sub = subtitle(m, t.rev);
   if (sub) plate.append(el('p', 'sub', sub));
   const notice = zeroNotice(t);
@@ -939,7 +947,16 @@ function renderReport(d) {
   const lamps = panel(m);
   if (lamps) masthead.append(lamps);
   mount.append(closing(m));
-  document.getElementById('live').textContent = sanitize('Report loaded: ' + d.findings.length + ' checks, ' + m.g.action.length + ' require action' + (m.g.action.length ? ' (' + severityList(m.bySeverity) + ')' : '') + (m.g.review.length ? ', ' + m.g.review.length + ' to review' : '') + '.');
+  // A zero is never announced: it could pass for a clean result.
+  const n = d.findings.length, act = m.g.action.length, rev = m.g.review.length, fp = m.g.fp.length, none = m.g.noverdict.length, ok = m.g.clean.length;
+  const said = [
+    act && act + (act === 1 ? ' requires' : ' require') + ' action (' + severityList(m.bySeverity) + ')',
+    rev && rev + ' to review (' + severityList(m.bySeverityReview) + ')',
+    fp && fp + ' likely false positive' + (fp === 1 ? '' : 's'),
+    none && none + ' without a verdict or not run',
+    ok && ok + ' clean'
+  ].filter(Boolean);
+  document.getElementById('live').textContent = sanitize('Report loaded: ' + [n + (n === 1 ? ' check' : ' checks'), ...said].join(', ') + '.');
   show('report');
   focusHeading(h1);
 }
@@ -973,6 +990,10 @@ function error(title, reason) {
   const command = el('p', 'command', REPORT_COMMAND);
   command.tabIndex = 0;
   box.append(h1, el('p', 'reason', reason), another, el('p', 'make', 'This command writes sentihelx-report.json. Drop it here:'), command);
+  // The focused title says the reason, once. Cleared so a reload is announced.
+  box.querySelector('.reason').id = 'why';
+  h1.setAttribute('aria-describedby', 'why');
+  document.getElementById('live').textContent = '';
   show('error');
   focusHeading(h1);
 }
@@ -1046,6 +1067,8 @@ if (typeof document !== 'undefined') {
     document.body.removeAttribute('data-dragging');
     readFile(ev.dataTransfer.files[0]);
   });
+  // `user-select: all` answers clicks only; keyboard focus selects too.
+  document.addEventListener('focusin', (ev) => { if (/^command\b/.test(ev.target.className)) window.getSelection().selectAllChildren(ev.target); });
 }
 if (typeof location !== 'undefined' && /[?&]selftest\b/.test(location.search)) runSelfTest();
 </script>

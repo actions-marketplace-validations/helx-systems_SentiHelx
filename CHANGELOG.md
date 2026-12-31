@@ -31,6 +31,14 @@ A script that reads the terminal output needs a look: without an LLM the summary
 ### Fixed
 
 - `http://localhost:<port>` works when the app listens on only one of `::1` and `127.0.0.1`. Every check failed when the first one was the other.
+- Report viewer: the empty screen offers `sentihelx demo --format json` first; commands wrap instead of being cut, and keyboard focus selects them.
+- Report viewer: a scan where no check finished says it is incomplete, without a score.
+- Report viewer: the load announcement lists what the report holds, checks without a verdict included, and never announces a zero.
+- Report viewer: `--fail-on` counts say they include the severities above, and the meaning of `New` is clearer.
+- Report viewer: screen readers no longer read the "+" and "−" of a disclosure as part of its name.
+- Report viewer: group headings read as "Requires action 3" instead of "Requires action3", and the clean list has a heading.
+- Report viewer: the error reason is read once; lamps are no longer announced as expandable; rows without a verdict or clean say the severity is hypothetical.
+- Report viewer: borders of clean, false positive and light-theme review lamps reach 3:1.
 
 ## [0.6.1] - 2026-12-31
 
