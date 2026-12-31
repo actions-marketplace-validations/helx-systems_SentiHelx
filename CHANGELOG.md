@@ -41,7 +41,6 @@ A CI job that is green today can turn red:
 - `ticket` and `SAMLResponse` in URLs and Google API keys (`AIza`) are masked.
 - Wording of an `exposed-files` marker and of the `follow_redirects` error.
 - `exposed-files` no longer says `OK` for a file that comes with a `Content-Encoding`, or `VULNERABLE` for a page that repeats the path it was asked.
-
 - The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.
 - In forced-colors mode, the severity counts at the top of the viewer showed as empty gauges.
 
