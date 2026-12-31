@@ -536,6 +536,7 @@ mod tests {
             } else {
                 "VULNERABLE: x".into()
             },
+            impact: None,
             fix: None,
             limits: None,
             manual_check: None,

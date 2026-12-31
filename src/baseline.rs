@@ -826,6 +826,7 @@ mod tests {
             request: String::new(),
             response: String::new(),
             evidence: evidence.into(),
+            impact: None,
             fix: None,
             limits: None,
             manual_check: None,

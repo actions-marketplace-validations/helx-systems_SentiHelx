@@ -277,6 +277,7 @@ mod tests {
             request: format!("GET /{n}"),
             response: "200 OK".into(),
             evidence: String::new(),
+            impact: None,
             fix: None,
             limits: None,
             manual_check: None,
