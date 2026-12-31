@@ -538,7 +538,7 @@ fn a_scan_with_credentials_returns_the_report_and_never_prints_them() {
             "idor-second-identity" | "auth-bypass-admin" => {
                 assert_eq!(f["status"], "not_run", "{f}")
             }
-            "methods-trace-enabled" => assert_eq!(f["status_reason"], "method not allowed", "{f}"),
+            "methods-trace-enabled" => assert_eq!(f["status_reason"], "method not allowed: this check sends TRACE, and allowed_methods in targets.toml does not list it. The owner can add it there", "{f}"),
             "open-redirect-param" => assert!(
                 f["status_reason"]
                     .as_str()
