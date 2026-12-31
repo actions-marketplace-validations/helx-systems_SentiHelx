@@ -27,9 +27,10 @@ pub enum Selection {
 pub type CheckFilter = Option<Selection>;
 
 /// What a plain `scan` runs. `Quick` is the categories that need no credentials and touch only public pages.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Profile {
     Quick,
+    #[default]
     Full,
 }
 

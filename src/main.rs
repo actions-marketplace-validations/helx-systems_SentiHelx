@@ -16,6 +16,7 @@ macro_rules! eprintln {
 
 mod baseline;
 mod config;
+mod demo;
 mod eval;
 mod llm;
 #[cfg(feature = "mcp")]
@@ -86,7 +87,7 @@ const EXIT_INTERRUPTED: i32 = 130;
     version,
     about = "Local security scanner for targets you own",
     arg_required_else_help = true,
-    after_help = "Examples:\n  sentihelx init http://127.0.0.1:3000\n  sentihelx scan http://127.0.0.1:3000\n  sentihelx scan https://staging.example.com --profile quick --format json"
+    after_help = "Examples:\n  sentihelx demo\n  sentihelx init http://127.0.0.1:3000\n  sentihelx scan http://127.0.0.1:3000\n  sentihelx scan https://staging.example.com --profile quick --format json"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -95,6 +96,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// See a first scan: checks a small website with deliberate flaws that runs inside this command
+    Demo(DemoArgs),
     /// Run the checks against a target you own and write the report
     Scan(ScanArgs),
     /// Add a target you own to targets.toml (asks you to confirm ownership)
@@ -107,6 +110,16 @@ enum Command {
     /// Serve the checks to an AI agent over MCP (stdio); it only scans the targets in targets.toml
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
+}
+
+#[derive(Args)]
+struct DemoArgs {
+    /// Serve the site with its flaws fixed, to see a clean result
+    #[arg(long)]
+    fixed: bool,
+    /// Report format; the file is sentihelx-demo-report.<format>
+    #[arg(long, value_enum, default_value = "md")]
+    format: Format,
 }
 
 #[cfg(feature = "mcp")]
@@ -194,7 +207,7 @@ impl Format {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct ScanArgs {
     /// Target URL, e.g. http://127.0.0.1:3000 (if it is not in targets.toml you are asked to add it). Several
     /// URLs scan each one in turn; with more than one, every URL must already be listed in targets.toml
@@ -251,7 +264,7 @@ struct ScanArgs {
 }
 
 /// LLM backend selection shared by `scan` and `eval`. Precedence: flag > env > sentihelx.toml.
-#[derive(Args)]
+#[derive(Args, Default)]
 struct LlmArgs {
     /// Text-only preset (no tools): `claude` or `ollama:<model>` (env SENTIHELX_LLM)
     #[arg(long = "llm", conflicts_with_all = ["llm_cmd", "llm_url", "llm_model"])]
@@ -381,6 +394,7 @@ fn main() -> ExitCode {
         }
     }
     let result = match cli.command {
+        Command::Demo(args) => demo(&args),
         Command::Scan(args) => scan(&args),
         Command::Init(args) => init(&args),
         Command::Checks(args) => checks(&args),
@@ -413,6 +427,41 @@ struct Planned<'a> {
 fn load_allowlist(src: &str, path: &Path) -> Result<config::Targets, config::ConfigError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     config::load_allowlist(src, dir, &|k| std::env::var_os(k))
+}
+
+/// A scan with nothing to set up. There is no question to ask: it only reaches the site it has just started, whose
+/// address no argument can change, and it neither reads nor writes `targets.toml`.
+fn demo(args: &DemoArgs) -> Result<(), CliError> {
+    let addr = demo::start(args.fixed).map_err(|e| {
+        config_err(format!(
+            "could not start the demo website on 127.0.0.1: {e}"
+        ))
+    })?;
+    let url = format!("http://{addr}");
+    let targets = config::load_targets(
+        &include_str!("../targets.example.toml").replace("http://127.0.0.1:3000", &url),
+    )
+    .map_err(config_err)?;
+    let target = scan::authorize(&targets, &url).map_err(config_err)?;
+    let catalog = config::load_catalog(config::DEFAULT_CATALOG).map_err(config_err)?;
+    let planned = Planned {
+        target,
+        prepared: scan::prepare(&catalog, target, &None).map_err(config_err)?,
+        reports: vec![(
+            args.format,
+            format!("sentihelx-demo-report.{}", args.format.name()).into(),
+        )],
+    };
+    check_reports(std::slice::from_ref(&planned))?;
+    let site = if args.fixed {
+        "a small website with its flaws fixed"
+    } else {
+        "a small website with deliberate flaws"
+    };
+    eprintln!("Scanning {site}, at {url}. It runs inside this command, only this computer can reach it, and it stops at the end.");
+    run_target(&ScanArgs::default(), None, &planned, None)?;
+    eprintln!("Next, a website of yours: sentihelx init <url>, then sentihelx scan <url>");
+    Ok(())
 }
 
 fn scan(args: &ScanArgs) -> Result<(), CliError> {
@@ -636,7 +685,22 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
         eprintln!("--dry-run: no request was sent.");
         return Ok(());
     }
-    // Before any request: a scan whose report cannot be written is lost.
+    check_reports(&planned)?;
+    confirm(args.yes, n)?;
+    if backend.is_none() {
+        eprintln!(
+            "No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."
+        );
+    }
+
+    if n == 1 {
+        return run_target(args, backend.as_ref(), &planned[0], baseline.as_ref());
+    }
+    run_batch(args, backend.as_ref(), &planned)
+}
+
+/// Before any request: a scan whose report cannot be written is lost.
+fn check_reports(planned: &[Planned]) -> Result<(), CliError> {
     for (_, path) in planned.iter().flat_map(|p| &p.reports) {
         if path != Path::new("-") {
             AtomicFileWriter { path: path.clone() }
@@ -652,12 +716,7 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
                 })?;
         }
     }
-    confirm(args.yes, n)?;
-
-    if n == 1 {
-        return run_target(args, backend.as_ref(), &planned[0], baseline.as_ref());
-    }
-    run_batch(args, backend.as_ref(), &planned)
+    Ok(())
 }
 
 /// The report file of each format before the per-target suffix. One format keeps `--report`, the environment
@@ -1047,18 +1106,23 @@ fn run_target(
         return Err(e);
     }
 
-    if backend.is_none() {
-        eprintln!(
-            "No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."
-        );
-    } else if degraded {
+    if backend.is_some() && degraded {
         let why = llm_failure.unwrap_or_else(|| "verdicts out of schema or missing".into());
         eprintln!(
             "Warning: triage degraded ({}). Executed findings stay in needs_review until reviewed by hand.",
             strip_ansi(&why)
         );
     }
-    eprintln!("{}", summary(&findings, &outcome.verdicts));
+    eprintln!("Result: {}", report::result_line(&findings));
+    if !findings.iter().any(|f| f.status == Status::Ran) {
+        eprintln!(
+            "No check finished, so this run says nothing about the target: the reasons are above."
+        );
+    }
+    // Without an LLM every label is needs_review, also those of the checks that came out OK.
+    if backend.is_some() {
+        eprintln!("{}", summary(&findings, &outcome.verdicts));
+    }
     if let Some(c) = &comparison {
         eprintln!("{}", c.summary());
         if let Some(warning) = c.keys_warning() {
@@ -1452,13 +1516,13 @@ fn not_listed_msg(targets_path: &Path, url: &str) -> String {
     // The path is not repeated: it may hold a token the redactor does not recognize.
     if let Ok((origin, Some(_))) = config::scan_key(url) {
         return format!(
-            "{origin} with that path is not in {}. Ask the owner to run `{}` in a terminal.",
+            "{origin} with that path is not in {}, the list of sites their owner allows SentiHelx to scan. The owner adds it with `{}` in a terminal; then scan again.",
             targets_path.display(),
             init_command(&format!("{origin}/<base_path>"), targets_path)
         );
     }
     format!(
-        "{} is not in {}. Ask the owner to run `{}` in a terminal.",
+        "{} is not in {}, the list of sites their owner allows SentiHelx to scan. The owner adds it with `{}` in a terminal; then scan again.",
         baseline::display_url(url),
         targets_path.display(),
         init_command(url, targets_path)
@@ -1777,6 +1841,7 @@ mod tests {
             request: String::new(),
             response: String::new(),
             evidence: String::new(),
+            impact: None,
             fix: None,
             limits: None,
             manual_check: None,
