@@ -1,6 +1,6 @@
 //! What the README promises about the demo target, run for real: `scripts/demo_target.py` as it is and with `--fixed`,
 //! with the `targets.toml` that `init` writes and with `targets.example.toml`.
-//! In CI Python and Node are mandatory; elsewhere a test without them is skipped and says so.
+//! In CI Python and Node are mandatory; elsewhere a test without them passes without running (`--nocapture` says so).
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;

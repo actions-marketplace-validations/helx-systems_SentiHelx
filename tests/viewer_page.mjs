@@ -249,7 +249,8 @@ const cases = {
     check('requires action, worst first', listed('Requires action') === 'worst,minor', listed('Requires action'));
     check('to review', listed('To review') === 'open', listed('To review'));
     has('the LLM left it open', section(page, 'To review')?.seen || '', 'Review them by hand: the LLM did not confirm them.');
-    const alone = await load(report([untriaged({ test_id: 'a' })]));
+    const alone = await load(report([untriaged({ test_id: 'a', severity: 'low' }), untriaged({ test_id: 'b' })]));
+    check('without an LLM the worst comes open too', rows(alone).filter((r) => r.open).length === 1 && row(alone, 'b').open, rows(alone).map((r) => r.open));
     has('no LLM to blame', section(alone, 'To review')?.seen || '', 'There was no LLM triage; review them by hand.');
     Node.prototype.page = page;
     check('likely false positives', listed('Likely false positive') === 'fp', listed('Likely false positive'));

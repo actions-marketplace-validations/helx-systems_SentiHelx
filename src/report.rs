@@ -1528,6 +1528,18 @@ mod tests {
         );
     }
 
+    /// The LLM only labels: a finding it calls a false positive stays in Code Scanning, as it stays in `--fail-on`.
+    #[test]
+    fn render_sarif_keeps_what_the_llm_calls_a_false_positive() {
+        let mut f = finding(0, "T0#0", Status::Ran);
+        f.evidence = "VULNERABLE: header missing".into();
+        let v = verdict("T0#0", Label::LikelyFp, "no", Source::Llm);
+        let sarif = sarif_of(&[f], &[v], "https://t.test");
+        let result = &sarif["runs"][0]["results"][0];
+        assert_eq!(result["ruleId"], "T0");
+        assert_eq!(result["properties"]["label"], "likely_fp");
+    }
+
     /// `authenticated` is additive to report/1: present and true only when a request carried the target credential.
     #[test]
     fn authenticated_shows_in_json_markdown_and_sarif_only_when_true() {
