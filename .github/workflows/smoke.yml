@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      matrix: ${{ steps.tag.outputs.matrix }}
+      after_061: ${{ steps.tag.outputs.after_061 }}
     steps:
       - name: Resolve and validate the tag
         id: tag
@@ -52,6 +54,19 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad tag"; exit 1; }
           echo "Testing $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # Releases up to v0.6.1 have no Linux arm64 archive and no `demo` command.
+          after_061=true
+          [ "$(printf '%s\n' "$TAG" v0.6.1 | sort -V | tail -n1)" != v0.6.1 ] || after_061=false
+          echo "after_061=$after_061" >> "$GITHUB_OUTPUT"
+          # macos-15-intel is Intel hardware, not Rosetta: the binary runs natively.
+          matrix=$(jq -nc --argjson arm "$after_061" '{include: ([
+            {os: "macos-latest", target: "aarch64-apple-darwin", ext: "tar.gz", arch: "arm64"},
+            {os: "macos-15-intel", target: "x86_64-apple-darwin", ext: "tar.gz", arch: "x86_64"},
+            {os: "ubuntu-latest", target: "x86_64-unknown-linux-gnu", ext: "tar.gz"},
+            {os: "windows-latest", target: "x86_64-pc-windows-msvc", ext: "zip"}
+          ] + if $arm then [{os: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu", ext: "tar.gz"}] else [] end)}')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          [ "$after_061" = true ] || echo "::notice::$TAG has no Linux arm64 binary and no demo command (both came after v0.6.1): neither is tested"
 
   smoke:
     name: Smoke (${{ matrix.target }})
@@ -62,13 +77,7 @@ jobs:
       contents: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz, arch: arm64 }
-          # Intel hardware, not Rosetta: the binary runs natively.
-          - { os: macos-15-intel, target: x86_64-apple-darwin, ext: tar.gz, arch: x86_64 }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: tar.gz }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: zip }
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       TARGET: ${{ matrix.target }}
@@ -136,6 +145,22 @@ jobs:
           xattr -d com.apple.quarantine ./sentihelx
           if xattr -p com.apple.quarantine ./sentihelx 2>/dev/null; then echo "the flag is still there"; exit 1; fi
           ./sentihelx --version
+
+      # The built-in demo, as a new user runs it: an empty folder, no file and no other program.
+      - name: demo
+        if: needs.resolve.outputs.after_061 == 'true'
+        shell: bash
+        run: |
+          mkdir "$T/first" "$T/first-fixed"
+          cd "$T/first"
+          "$BIN" demo > demo.out 2>&1 || { cat demo.out; exit 1; }
+          cat demo.out
+          grep -q '^Result: 12 problems' demo.out || { echo "expected 12 problems"; exit 1; }
+          test -s sentihelx-demo-report.md || { echo "sentihelx-demo-report.md was not written"; exit 1; }
+          cd "$T/first-fixed"
+          "$BIN" demo --fixed > demo.out 2>&1 || { cat demo.out; exit 1; }
+          cat demo.out
+          grep -q '^Result: 0 problems, 12 OK, 0 not checked' demo.out || { echo "expected a clean result"; exit 1; }
 
       - name: Start the demo target
         shell: bash
