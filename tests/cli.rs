@@ -4902,7 +4902,8 @@ fn several_targets_without_a_terminal_and_without_yes_ask_once_and_send_nothing(
     assert_eq!(code(&o), 2, "{}", err(&o));
     // Both plans came first, then the single refusal.
     assert_eq!(err(&o).matches("\nTarget: ").count(), 2, "{}", err(&o));
-    let (plans, _) = err(&o).split_once("no interactive terminal").unwrap();
+    let seen = err(&o);
+    let (plans, _) = seen.split_once("no interactive terminal").unwrap();
     let pinned = "IP pinned for the whole run: 127.0.0.1\n";
     assert_eq!(plans.matches(pinned).count(), 2, "{plans}");
     assert_eq!(
