@@ -6,7 +6,7 @@ You use it from the terminal, or an AI agent uses it through MCP. It only sends 
 
 ## Install
 
-Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64, macOS (Apple silicon and Intel) and Windows x86_64. Each file has a `.sha256` next to it. Unpack it, open a terminal in that folder and check that it runs:
+Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64 and arm64 (built on Ubuntu 22.04), macOS (Apple silicon and Intel) and Windows x86_64. The Linux arm64 one is newer than version 0.6.1. Each file has a `.sha256` next to it. Unpack it, open a terminal in that folder and check that it runs:
 
 ```
 ./sentihelx --version
@@ -129,6 +129,9 @@ sentihelx scan <url> --format json --baseline before.json  # what is fixed, new 
 - **Every flag, file and exit code**: [docs/cli.md](docs/cli.md). The JSON format: [docs/report-schema.md](docs/report-schema.md).
 - **CI**: [docs/ci.md](docs/ci.md) has the GitHub Action and complete GitHub Actions and GitLab CI workflows. If no check at or above the severity you give to `--fail-on` could run, it exits 5, so a job does not pass without having looked.
 - **AI agents**: `sentihelx mcp` serves the checks over MCP. An agent can scan only the targets already in your file, and it cannot add one. The demo is not available there. See [docs/mcp.md](docs/mcp.md) for the setup and the one risk you should know about.
+
+  mcp-name: io.github.helx-systems/sentihelx
+
 - **LLM labels, optional**: `--llm claude` or `--llm ollama:<model>` labels each finding `confirmed`, `likely_fp` or `needs_review`, and never changes severity. `claude` sends the masked evidence of each finding out of your computer, to Claude; `ollama` keeps it there. See [docs/llm.md](docs/llm.md) for what is sent and how often the label was right.
 
 ## The 12 checks
