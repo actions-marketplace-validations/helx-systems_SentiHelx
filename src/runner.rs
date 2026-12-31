@@ -397,6 +397,11 @@ fn finish(
         issues.sort();
         issues.dedup();
     }
+    // The first word is ours and decides the gate: a declared value found inside it must not mask it.
+    let word = ["VULNERABLE", "OK"]
+        .into_iter()
+        .find(|w| evidence.starts_with(w));
+    let (marker, detail) = evidence.split_at(word.map_or(0, str::len));
     Finding {
         id: format!("{}#1", t.id),
         test_id: t.id.clone(),
@@ -406,7 +411,7 @@ fn finish(
         status,
         request: scrub(&log.request, secrets),
         response: scrub(&log.response, secrets),
-        evidence: scrub(&evidence, secrets),
+        evidence: format!("{marker}{}", scrub(detail, secrets)),
         fix: t.fix.clone(),
         limits: t.limits.clone(),
         manual_check: t.manual_check.clone(),
@@ -7067,6 +7072,19 @@ path_template = \"/r/{id}\"",
                 );
             }
             assert!(!f.response.contains("dXNlcjpwYS5zcw"), "{}", f.response);
+        }
+
+        #[test]
+        fn a_value_that_is_part_of_the_verdict_word_does_not_hide_the_verdict() {
+            let fx = spawn(|_| reply(200, &[], "home"));
+            let t = target_with(
+                &fx,
+                Some(credential(CredentialType::Bearer, None, "vulnerable")),
+            );
+            let findings = scan(&fx, &t);
+            let f = by_id(&findings, "headers-csp-script-unsafe");
+            assert!(is_vulnerable(&f.evidence), "{}", f.evidence);
+            assert!(!f.issues.is_empty());
         }
 
         #[test]
