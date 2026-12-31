@@ -18,8 +18,9 @@ A unit test in `src/report.rs` fixes the keys listed below. It fails if one is r
     {
       "category": "cors",
       "cwe": "CWE-942",
-      "fix": "Configure an explicit allowlist of trusted domains for Access-Control-Allow-Origin ...",
+      "fix": "In the CORS settings of your API or framework, list the exact sites that may call it ...",
       "id": "cors-reflected-credentials#1",
+      "impact": "Any other website can call your API with your visitor's session and read the answer. ...",
       "label": "needs_review",
       "limits": "Sends one preflight to one API path. ...",
       "manual_check": "From a terminal, send the same request with a foreign Origin ...",
@@ -86,6 +87,7 @@ A unit test in `src/report.rs` fixes the keys listed below. It fails if one is r
 | `label` | string or null | The triage label: `confirmed`, `likely_fp` or `needs_review`. Without an LLM it is `needs_review`. |
 | `source` | string or null | Where the label came from: `llm`, `llm_unavailable` (no LLM, or it failed to answer), `degraded_missing` (the LLM left this finding out) or `degraded_invalid` (the LLM gave an invalid label). |
 | `rationale` | string or null | The LLM's one-line reason, or SentiHelx's own note when there is no LLM. |
+| `impact` | string or null | What the problem lets someone do, in plain words, from the catalog. Added after 0.6.1. |
 | `fix` | string or null | Suggested fix from the catalog. |
 | `limits` | string or null | What the check cannot tell apart, from the catalog. |
 | `manual_check` | string or null | One manual step to confirm the finding, from the catalog. |
