@@ -44,7 +44,7 @@ Regenerate the baseline after you fix or accept findings, and when the job warns
 
 ## The action
 
-This repository is also an action. It downloads one release for the runner (Linux x86_64, macOS, Windows x86_64), checks its SHA-256 (and, from 0.5.1 on, its build attestation), scans one URL and writes the result to the job summary.
+This repository is also an action. It downloads one release for the runner (Linux x86_64 and arm64, macOS, Windows x86_64; Linux arm64 needs a release newer than 0.6.1), checks its SHA-256 (and, from 0.5.1 on, its build attestation), scans one URL and writes the result to the job summary.
 
 First commit a targets file that lists that URL with `owner = true`, and review changes to it like code. The action never creates it: authorizing a target is a person's decision. Leave credentials out of a committed file: from 0.6.0 on, `value_env` reads them from the environment ([docs/ci.md](#what-you-commit)).
 
@@ -94,6 +94,8 @@ Outputs: `report` (path of the report) and `exit-code`. The step fails with the 
 ## GitHub Actions
 
 Add the token as a repository secret named `STAGING_TOKEN`, then save this as `.github/workflows/sentihelx.yml`:
+
+On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (releases newer than 0.6.1).
 
 ```yaml
 name: SentiHelx
@@ -164,6 +166,8 @@ Code Scanning is available on public repositories and on private ones with GitHu
 ## GitLab CI
 
 In Settings, CI/CD, Variables, add `STAGING_TOKEN` as a masked and protected variable. Then add this to `.gitlab-ci.yml`:
+
+On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (releases newer than 0.6.1).
 
 ```yaml
 sentihelx:

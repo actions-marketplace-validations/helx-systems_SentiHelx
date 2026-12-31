@@ -983,10 +983,9 @@ mod tests {
 
     #[test]
     fn http_unreachable_is_transport_error() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/", l.local_addr().unwrap());
-        drop(l);
-        assert!(matches!(http(&url, None), Err(LlmError::Transport(_))));
+        // Port 1: nobody listens there, and no parallel test can be given it as a free port.
+        let url = "http://127.0.0.1:1/";
+        assert!(matches!(http(url, None), Err(LlmError::Transport(_))));
     }
 
     #[test]

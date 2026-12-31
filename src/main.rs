@@ -1620,15 +1620,15 @@ fn checks(args: &ChecksArgs) -> Result<(), CliError> {
                 strip_ansi(&t.category),
                 severity_text(t.severity).to_owned(),
                 if runner::NEEDS_AUTH.contains(&t.check.as_str()) {
-                    "yes"
+                    "needs credentials"
                 } else {
-                    "no"
+                    "no credentials"
                 }
                 .to_owned(),
             ]
         })
         .collect();
-    let head = ["ID", "CATEGORY", "SEVERITY", "NEEDS CREDENTIALS"].map(String::from);
+    let head = ["ID", "CATEGORY", "SEVERITY", "CREDENTIALS"].map(String::from);
     let width = |col: usize| {
         std::iter::once(&head)
             .chain(&rows)

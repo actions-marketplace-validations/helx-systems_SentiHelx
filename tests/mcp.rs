@@ -1413,12 +1413,8 @@ fn an_expired_credential_is_a_tool_error_for_scan_and_plan_with_no_request() {
 
 #[test]
 fn a_scan_of_a_down_target_is_a_tool_error_with_ran_zero() {
-    // A port nobody listens on: every request is refused.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Port 1: nobody listens there, and no parallel test can be given it as a free port.
+    let port = 1;
     let (dir, path) = env_for(port, false);
     let mut m = Mcp::start(dir.path(), &path);
     m.handshake();

@@ -226,19 +226,19 @@ sentihelx checks
 Prints a table to stdout: id, category, severity, and whether the check needs credentials (`[target.auth]`; a `[target.credential]` is never required). It lists the same catalog `scan` would use: the embedded one, or the one set by `--catalog` or `SENTIHELX_CATALOG` (it has no `--config`). A `[paths].catalog` in the `sentihelx.toml` of the current directory makes it exit 1 (see [sentihelx.toml](#sentihelxtoml)). It never reads `[llm]`, so a `sentihelx.toml` with a `cmd` does not stop it.
 
 ```
-ID                          CATEGORY  SEVERITY  NEEDS CREDENTIALS
-headers-csp-script-unsafe   headers   medium    no
-headers-csp-style-unsafe    headers   low       no
-cors-reflected-credentials  cors      high      no
-auth-bypass-admin           auth      critical  no
-idor-second-identity        idor      critical  yes
-cookies-flags               cookies   medium    no
-cookies-samesite            cookies   low       no
-headers-security-basic      headers   low       no
-exposed-files               exposure  high      no
-methods-allow-dangerous     methods   low       no
-methods-trace-enabled       methods   medium    no
-open-redirect-param         redirect  medium    no
+ID                          CATEGORY  SEVERITY  CREDENTIALS
+headers-csp-script-unsafe   headers   medium    no credentials
+headers-csp-style-unsafe    headers   low       no credentials
+cors-reflected-credentials  cors      high      no credentials
+auth-bypass-admin           auth      critical  no credentials
+idor-second-identity        idor      critical  needs credentials
+cookies-flags               cookies   medium    no credentials
+cookies-samesite            cookies   low       no credentials
+headers-security-basic      headers   low       no credentials
+exposed-files               exposure  high      no credentials
+methods-allow-dangerous     methods   low       no credentials
+methods-trace-enabled       methods   medium    no credentials
+open-redirect-param         redirect  medium    no credentials
 ```
 
 Hidden flag: `--catalog <path>`.

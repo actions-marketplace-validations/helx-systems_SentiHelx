@@ -6056,6 +6056,11 @@ http_requests_total{user=\"u-secret\"} 7
         }
     }
 
+    /// An address where nobody listens: no parallel test can be given port 1 as a free port.
+    fn nobody() -> SocketAddr {
+        "127.0.0.1:1".parse().unwrap()
+    }
+
     /// Raw server: sends the header with Content-Length 100 and only `partial`; then closes or hangs.
     fn raw_server(partial: &'static str, hang: bool) -> SocketAddr {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -6262,10 +6267,7 @@ http_requests_total{user=\"u-secret\"} 7
 
     #[test]
     fn runner_refused_connection_is_degraded_and_the_run_continues() {
-        let addr = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap()
-        }; // the listener is dropped: nobody listens on that port
+        let addr = nobody();
         let t = target(format!("http://{addr}"), Some(auth(None)));
         let cat = load_catalog(
             "[[test]]\nid=\"a\"\ncategory=\"c\"\nseverity=\"low\"\nmethod=\"GET\"\npath=\"/\"\ncheck=\"csp_script_unsafe_inline\"\ncriterion = \"x\"\n\
@@ -6755,8 +6757,10 @@ http_requests_total{user=\"u-secret\"} 7
         let v6: SocketAddr = format!("[::1]:{}", v4.port()).parse().unwrap();
         assert_eq!(listening_loopback(&[v6, v4]), Some(v4));
         // Nobody answers: the caller keeps the first one.
-        drop(app);
-        assert_eq!(listening_loopback(&[v6, v4]), None);
+        assert_eq!(
+            listening_loopback(&["[::1]:1".parse().unwrap(), nobody()]),
+            None
+        );
     }
 
     #[test]
@@ -6775,9 +6779,7 @@ http_requests_total{user=\"u-secret\"} 7
 
     #[test]
     fn runner_a_refused_connection_says_what_to_do() {
-        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = gone.local_addr().unwrap();
-        drop(gone);
+        let addr = nobody();
         let t = target(format!("http://{addr}"), None);
         let cat = load_catalog(crate::config::DEFAULT_CATALOG).unwrap();
         let findings = run(&cat, &t, addr, NOW, &mut |_| {});
@@ -7641,10 +7643,7 @@ path_template = \"/r/{id}\"",
 
         #[test]
         fn a_refused_connection_is_not_authenticated() {
-            let addr = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap();
+            let addr = nobody();
             let cat = catalog("security_headers", "GET", "path = \"/\"");
             let mut t = target(format!("http://{addr}"), None);
             t.credential = Some(bearer());

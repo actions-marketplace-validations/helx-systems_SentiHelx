@@ -204,17 +204,16 @@ def make_handler(fixed: bool):
 
 def main():
     parser = argparse.ArgumentParser(description="Reproducible demo target for sentihelx")
-    parser.add_argument("--port", type=int, default=3000, help="TCP port to listen on (default: 3000)")
+    parser.add_argument("--port", type=int, default=3000, help="TCP port to listen on (default: 3000; 0: any free one)")
     parser.add_argument("--fixed", action="store_true", help="Fixed mode (all checks pass clean)")
     args = parser.parse_args()
 
     mode_str = "FIXED (secure)" if args.fixed else "VULNERABLE (exposes the catalog's flaws)"
-    print(f"[demo_target] Server listening on http://127.0.0.1:{args.port}")
-    print(f"[demo_target] Mode: {mode_str}")
-    print("[demo_target] Press Ctrl+C to stop.")
-
     handler = make_handler(args.fixed)
     with DemoServer(("127.0.0.1", args.port), handler) as httpd:
+        print(f"[demo_target] Server listening on http://127.0.0.1:{httpd.server_port}", flush=True)
+        print(f"[demo_target] Mode: {mode_str}")
+        print("[demo_target] Press Ctrl+C to stop.")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
