@@ -180,6 +180,8 @@ pub fn load(path: &Path) -> Result<Baseline, BaselineError> {
 
 /// Validates a `sentihelx.report/1` report and extracts only what is needed; tolerates unknown fields.
 pub fn parse(src: &str) -> Result<Baseline, BaselineError> {
+    // Windows PowerShell 5 writes UTF-8 with a byte order mark.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let root: Value = serde_json::from_str(src).map_err(|e| BaselineError::Json(e.to_string()))?;
     let root = root.as_object().ok_or(BaselineError::NotObject)?;
     if root.get("schema").and_then(Value::as_str) != Some(REPORT_SCHEMA) {

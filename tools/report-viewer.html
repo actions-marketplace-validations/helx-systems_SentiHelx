@@ -16,7 +16,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zxlgEzdiJ/TUCozuskXgUaN2u0QfcIqpDcKVXPpglzw='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Me8tB4VhGZCv1xnKYJtgNO0/wVqLbBUSzypRf+oCUrc='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- CSP: script and stylesheet are pinned by hash. After editing the script or the stylesheet, cargo test --test viewer prints the expected hash; put it in script-src or style-src. No unsafe-inline: there are no style attributes or script-written styles, and no report data reaches HTML. .gitattributes forces LF so the hash does not change with CRLF. -->
 <meta name="color-scheme" content="dark light">
 <title>sentihelx, report viewer</title>
@@ -893,7 +893,7 @@ function closing(m) {
     c.append(el('p', 'thresholds', 'No verdict (timed out or degraded): ', pi('critical'), ' · ', pi('high'), ' · ', pi('medium'), ' · ', pi('low')));
     c.append(el('p', 'tail', (m.hasBaseline ? 'If the count above is zero and the threshold reaches any of them' : 'If there are no vulnerable findings and the threshold reaches any of them') + ', the CLI exits with code 5.'));
   }
-  if (m.notRun > 0) c.append(el('p', 'tail', 'Checks not run: ' + m.notRun + '. They are not covered and do not change the exit code.'));
+  if (m.notRun > 0) c.append(el('p', 'tail', 'Checks not run: ' + m.notRun + '. They are not covered. --fail-on exits with code 5 if no check at or above the threshold ran; otherwise they do not change the exit code.'));
   c.append(el('details', 'how', el('summary', null, 'How it is computed'),
     el('p', 'tail', 'Counts the checks that ran and came out vulnerable with severity equal to or above the threshold, likely false positives included' + (m.hasBaseline ? ', persisting checks left out' : '') + '. With --trust-llm-fp, those the LLM marked likely_fp are discounted. If none reaches the threshold but there are timed_out or degraded checks at it, the code is 5. So is it when a finding excused as persisting or by --trust-llm-fp had probes without an answer. timed_out or degraded checks in this report, of any severity: ' + m.incomplete + '.')));
   return c;

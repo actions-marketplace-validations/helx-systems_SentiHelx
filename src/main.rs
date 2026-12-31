@@ -525,6 +525,27 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
         .iter()
         .map(|(format, base)| Ok((*format, report_paths(base, &selected)?)))
         .collect::<Result<Vec<_>, CliError>>()?;
+    let mut inputs = vec![
+        targets_path.clone(),
+        // Empty with the embedded catalog.
+        settings::resolve_catalog(args.catalog.as_deref(), &env_var, &file).map_err(config_err)?,
+        args.llm
+            .config
+            .clone()
+            .unwrap_or_else(|| settings::DEFAULT_CONFIG.into()),
+    ];
+    let targets_dir = targets_path.parent().unwrap_or(Path::new(""));
+    inputs.extend(
+        selected
+            .iter()
+            .filter_map(|t| t.ca_file.as_ref())
+            .map(|ca| targets_dir.join(&ca.path)),
+    );
+    for (_, paths) in &by_format {
+        for path in paths {
+            reject_report_over_input(path, &inputs)?;
+        }
+    }
 
     // The baseline (one target only, see `check_batch`) is read and validated in full before resolving DNS or
     // sending anything (and before writing the report, which may be the same file).
@@ -615,6 +636,22 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
         eprintln!("--dry-run: no request was sent.");
         return Ok(());
     }
+    // Before any request: a scan whose report cannot be written is lost.
+    for (_, path) in planned.iter().flat_map(|p| &p.reports) {
+        if path != Path::new("-") {
+            AtomicFileWriter { path: path.clone() }
+                .check()
+                .map_err(|e| {
+                    CliError::new(
+                        EXIT_CONFIG,
+                        format!(
+                            "cannot write the report {}: {e}. Fix: pass a file that can be written to --report",
+                            path.display()
+                        ),
+                    )
+                })?;
+        }
+    }
     confirm(args.yes, n)?;
 
     if n == 1 {
@@ -657,15 +694,33 @@ fn report_bases(
         .collect())
 }
 
+/// Whether the report would replace `other`. `-` is stdout, not a file; a report that does not exist yet replaces
+/// nothing.
+fn same_file(report: &Path, other: &Path) -> bool {
+    report != Path::new("-")
+        && matches!(
+            (report.canonicalize(), other.canonicalize()),
+            (Ok(r), Ok(o)) if r == o
+        )
+}
+
+/// No report may replace a file the command reads: `targets.toml` holds credentials and is often in no repository.
+fn reject_report_over_input(report: &Path, inputs: &[PathBuf]) -> Result<(), CliError> {
+    match inputs.iter().find(|input| same_file(report, input)) {
+        Some(input) => Err(CliError::new(
+            EXIT_CONFIG,
+            format!(
+                "the report would overwrite {}, which this command reads. Fix: pass another file to --report",
+                input.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A gate that rewrites its own baseline turns this run's findings into `persisting` ones for the next.
 fn reject_report_over_baseline(report: &Path, baseline: &Path) -> Result<(), CliError> {
-    // `-` is stdout, not a file; a report that does not exist yet cannot be the baseline.
-    let same = report != Path::new("-")
-        && matches!(
-            (report.canonicalize(), baseline.canonicalize()),
-            (Ok(r), Ok(b)) if r == b
-        );
-    if same {
+    if same_file(report, baseline) {
         return Err(CliError::new(
             EXIT_CONFIG,
             format!(
@@ -857,7 +912,7 @@ fn run_batch(
                 eprintln!("  {url}  {}  exit {code}{why}", files.join(", "));
             }
             Some((code, why)) => {
-                // With several formats, those before the one that failed are written.
+                // With several formats, the others may be written.
                 let state = if p.reports.len() > 1 {
                     "reports incomplete"
                 } else {
@@ -944,9 +999,11 @@ fn run_target(
     let cwes = catalog.cwes();
     // `--report -` (also via env or [paths]): the report goes to stdout and no file is created.
     let to_stdout = |path: &Path| path == Path::new("-");
+    // One format that cannot be written does not cost the others; the first error is the one returned.
+    let mut failed = None;
     for (format, path) in reports {
         let writer = AtomicFileWriter { path: path.clone() };
-        triage::publish(
+        let published = triage::publish(
             &findings,
             &outcome.verdicts,
             || match format {
@@ -981,8 +1038,13 @@ fn run_target(
                     writer.write_report(content)
                 }
             },
-        )
-        .map_err(|e| CliError::new(e.exit_code() as u8, e))?;
+        );
+        if let Err(e) = published {
+            failed.get_or_insert(CliError::new(e.exit_code() as u8, e));
+        }
+    }
+    if let Some(e) = failed {
+        return Err(e);
     }
 
     if backend.is_none() {
@@ -1090,6 +1152,19 @@ fn run_target(
                 EXIT_INCOMPLETE,
                 format!(
                     "scan incomplete for checks with severity >= {}",
+                    severity_text(Severity::from(threshold))
+                ),
+            ));
+        }
+        // Nor when only checks below the threshold reached a verdict (a wall that still sets a CDN cookie).
+        if !findings
+            .iter()
+            .any(|f| f.severity >= min_sev && f.status == Status::Ran)
+        {
+            return Err(CliError::new(
+                EXIT_INCOMPLETE,
+                format!(
+                    "scan incomplete: no check with severity >= {} ran (see their NotRun reasons above)",
                     severity_text(Severity::from(threshold))
                 ),
             ));

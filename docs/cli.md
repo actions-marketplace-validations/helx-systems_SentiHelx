@@ -43,7 +43,7 @@ Plan, progress and the summary go to stderr. The only things written to stdout a
 | `--dry-run` | Print the plan and exit 0 without sending a request. |
 | `--yes` | Skip the confirmation before the requests. It never adds a target to `targets.toml`. |
 | `--format md\|json\|sarif` | Report format. Default `md`. Several, comma-separated, write one report each: see [Several formats](#several-formats). |
-| `--report <path>` | Where to write the report. Default `sentihelx-report.md`, `sentihelx-report.json` or `sentihelx-report.sarif`, by format. `-` writes the report to stdout and creates no file. An existing file is replaced. |
+| `--report <path>` | Where to write the report. Default `sentihelx-report.md`, `sentihelx-report.json` or `sentihelx-report.sarif`, by format. `-` writes the report to stdout and creates no file. An existing file is replaced, except a file the command reads (`targets.toml`, the catalog, `sentihelx.toml` or `--config`, a `ca_file` of the scanned targets), which exits 1 before any request. So does a destination that cannot be written (a missing folder, a directory, a read-only file on Windows); `--dry-run` does not check that. |
 | `--timeout <seconds>` | How long each request waits for the target, a whole number from 1 to 60. Default 5. A check whose request runs out is `timed_out`, which with `--fail-on` exits 5 at or above the threshold. Raise it for a staging that starts cold or sits behind a VPN. |
 | `--baseline <file>` | Compare this run with an earlier `--format json` report of the same target. See [Baseline](#baseline). |
 | `--llm <preset>` | Label findings with an LLM: `claude` or `ollama:<model>`. See [LLM triage](#llm-triage). |
@@ -131,7 +131,7 @@ An error page says nothing good about the app, so an answer of 400 or more never
 
 Some answers leave a check `not_run` because they do not tell either way: `auth-bypass-admin` when the path redirects to a page below it that does not look like a sign-in page (`/admin` to `/admin/dashboard`: point `[target.paths]` there), and `exposed-files` when a probe answers an encoded body without its marker, or with a marker that the random path also shows in a 2xx.
 
-A single `not_run` check does not change the exit code (for example, IDOR without `[target.auth]`). If no check ran at all, as with a target that refuses the connection, `--fail-on` exits 5. In CI, also look at the `status` of the findings or at the `Ran:` line in the Markdown report.
+A single `not_run` check does not change the exit code (for example, IDOR without `[target.auth]`). If no check at or above the threshold ran, as with a target that refuses the connection or a wall that lets only the lower checks reach a verdict, `--fail-on` exits 5: see the `not_run` reasons. In CI, also look at the `status` of the findings or at the `Ran:` line in the Markdown report.
 
 With `--baseline`, exit 4 counts only findings that are not `persisting` (see [Baseline](#baseline)): a check vulnerable in both runs for the same problems is reported but does not fail the job, and the run prints how many were left out. A `new` finding fails as before, and that includes a check that passed, had no verdict or did not exist in the baseline, and a check with a problem the baseline did not have; stderr names the new [issue keys](report-schema.md#issue-keys). A `timed_out` or `degraded` check at or above the threshold still makes the run incomplete, persisting or not. So does any check at or above it that left probes without an answer (a timeout, a network error or a 429 after it had already found something), even when its finding is `persisting` or dismissed with `--trust-llm-fp`: a new problem could be behind them.
 
@@ -175,7 +175,7 @@ A baseline written by 0.5 or older has no keys. A check vulnerable in both runs 
 
 Checks that passed in both runs, or had no verdict in both, are only counted. With `--fail-on`, `persisting` findings do not fail the run ([Failing a CI job](#failing-a-ci-job)). The comparison appears as a section in the Markdown report, as a `baseline` object in the JSON report and as `baselineState` on each SARIF result.
 
-The command exits 1 before sending any request if the baseline file is unreadable, larger than 4 MiB, not valid JSON, not `sentihelx.report/1`, missing `target` (regenerate it), from another URL or with an `issues` value that is not a list of well-formed keys. If the URL matches but the allowlist fingerprint differs, the run continues and warns that the allowlist changed. The report of a target with a `base_path` carries the prefix in its URL (`https://host/app`), so a baseline of another prefix of the same origin (`/admin`) is another target and exits 1. A baseline written by 0.3.0 or older has the origin as its URL; it is accepted for a target with a `base_path` only when its fingerprint equals the current one, which proves the same prefix and allowlist. Changing `base_path` changes the fingerprint and the URL: regenerate the baseline.
+The command exits 1 before sending any request if the baseline file is unreadable, larger than 4 MiB, not valid JSON (a UTF-8 byte order mark is accepted), not `sentihelx.report/1`, missing `target` (regenerate it), from another URL or with an `issues` value that is not a list of well-formed keys. If the URL matches but the allowlist fingerprint differs, the run continues and warns that the allowlist changed. The report of a target with a `base_path` carries the prefix in its URL (`https://host/app`), so a baseline of another prefix of the same origin (`/admin`) is another target and exits 1. A baseline written by 0.3.0 or older has the origin as its URL; it is accepted for a target with a `base_path` only when its fingerprint equals the current one, which proves the same prefix and allowlist. Changing `base_path` changes the fingerprint and the URL: regenerate the baseline.
 
 ### Interrupting
 
@@ -439,11 +439,11 @@ The report shows a 12-character fingerprint: a SHA-256 prefix over what the allo
 | Code | Name | Meaning |
 |---|---|---|
 | 0 | ok | The run finished. Also 0 when triage was unavailable or degraded, and when checks were `not_run`, unless `--fail-on` turns one of those into 4 or 5. |
-| 1 | config | Invalid configuration, unknown target, unreadable file, bad `--only`, or any error found before a request. Also a report that cannot be written, which happens after the requests were sent. |
+| 1 | config | Invalid configuration, unknown target, unreadable file, bad `--only`, or any error found before a request. Also a report that would replace a file the command reads or that cannot be written. One that fails only while writing, after the requests, does not stop the other formats. |
 | 2 | declined | You answered no, there was no terminal and no `--yes` or `--i-own-this`, or the command line was invalid. |
 | 3 | id-mismatch | Internal check failed: the triage verdicts do not match the findings. No report is written. This is a bug; please report it. |
 | 4 | findings | `--fail-on`: a vulnerable check at or above the threshold; with `--baseline`, one that is not `persisting` (a new problem inside a check makes it `new`). |
-| 5 | incomplete | `--fail-on`: a check at or above the threshold timed out, hit a network error, got a 429, 502, 503, 504 or 520 to 530 or had its credential rejected (401), a vulnerable one left probes without an answer, or no check ran at all. |
+| 5 | incomplete | `--fail-on`: a check at or above the threshold timed out, hit a network error, got a 429, 502, 503, 504 or 520 to 530 or had its credential rejected (401), a vulnerable one left probes without an answer, or no check at or above the threshold ran. |
 | 130 | interrupted | Ctrl+C. No report is written. |
 
 With several targets the batch exit follows [Several targets](#several-targets).
