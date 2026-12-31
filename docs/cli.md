@@ -11,6 +11,14 @@ sentihelx mcp            serve the checks to an AI agent (see mcp.md)
 
 SentiHelx sends requests only to URLs listed in `targets.toml` with `owner = true`. Everything else on this page works inside that rule.
 
+## demo
+
+```
+sentihelx demo [--fixed] [--format md|json|sarif]
+```
+
+Scans a small website with deliberate flaws that runs inside the command, and writes `sentihelx-demo-report.<format>`. `--fixed` serves the same site with its flaws fixed. The site listens on 127.0.0.1, on a free port, and ends with the command, also on Ctrl+C. The command takes no URL, neither reads nor writes `targets.toml`, and asks nothing, because it contacts only the site it started. It needs a version newer than 0.6.1, and it is not an MCP tool.
+
 ## scan
 
 ```
@@ -25,10 +33,10 @@ Steps, in order:
 
 1. Read `targets.toml`. If the URL is not listed, a terminal session asks "Do you own or have permission to test ...?" and adds it on yes. Without a terminal the command stops with exit 1 and prints the `sentihelx init` command to run instead (for a URL with a path it shows `sentihelx init <origin>/<base_path>`, because the path is not repeated).
 2. Validate everything before the first request: the baseline file, `--only` names, `[target.paths]` overrides.
-3. Resolve the host once and pin that IP for the whole run. An address in a private, loopback, link-local or other reserved range needs `allow_private = true` on the target.
+3. Resolve the host once and pin that IP for the whole run. If the name has several addresses and all are of this computer (`localhost` is often both `::1` and `127.0.0.1`), it takes the first one where something is listening: it opens a connection to find out and sends nothing on it, also with `--dry-run`. An address in a private, loopback, link-local or other reserved range needs `allow_private = true` on the target.
 4. Print the plan to stderr and ask "Send these checks to the target?". `--yes` skips the question.
 5. Run the checks, printing one line per check to stderr.
-6. Label the findings if an LLM is configured, write the report, print a summary.
+6. Label the findings if an LLM is configured, write the report, print how many problems there are.
 
 Plan, progress and the summary go to stderr. The only things written to stdout are the report when you pass `--report -`, the table from `sentihelx checks` and the result of the hidden `eval`.
 
@@ -251,7 +259,7 @@ Details in [mcp.md](mcp.md).
 sentihelx eval --llm claude [--expected expected.toml] [--catalog catalog.toml] [--out eval.md]
 ```
 
-It needs an LLM (the same flags as `scan`) and an `expected.toml` fixture. It does not read `targets.toml` and sends no request to any target. `expected.example.toml` shows the format with synthetic data. [`eval/holdout.toml`](../eval/holdout.toml) is the 20-case holdout behind the README's Results section. Each `[[entry]]` has an `id`, a `split` (`calibration` or `holdout`), a hand-labelled `truth` (`confirmed` or `likely_fp`), and the redacted snapshot of a finding. The holdout must have exactly 20 entries and the calibration at most 10, or the command exits 1 before calling the model.
+It needs an LLM (the same flags as `scan`) and an `expected.toml` fixture. It does not read `targets.toml` and sends no request to any target. `expected.example.toml` shows the format with synthetic data. [`eval/holdout.toml`](../eval/holdout.toml) is the 20-case holdout behind the figures in [llm.md](llm.md). Each `[[entry]]` has an `id`, a `split` (`calibration` or `holdout`), a hand-labelled `truth` (`confirmed` or `likely_fp`), and the redacted snapshot of a finding. The holdout must have exactly 20 entries and the calibration at most 10, or the command exits 1 before calling the model.
 
 The report prints precision and recall of the LLM and of a heuristic baseline, each with a 95% Clopper-Pearson interval, and the SHA-256 of the triage prompt. The prompt hash for version 0.1.0 is in the [changelog](../CHANGELOG.md).
 
@@ -327,7 +335,7 @@ expires_at = "2099-12-31T00:00:00Z"
 |---|---|
 | `url` | Required. `http` or `https` with a host. No `user:password@`. It is an origin: scheme, host and port. A path (other than `/`), a query or a fragment is rejected when the file loads; to scan an app mounted under a path prefix, use `base_path`. Two entries with the same origin and the same `base_path` (or both without one) are rejected; one origin can have several entries with different prefixes. |
 | `owner` | Required, must be `true`. A missing or false value aborts the load, before any request. |
-| `allowed_methods` | HTTP methods SentiHelx may send to this target. A check whose method is missing is `not_run` with the reason `method not allowed`, and the plan says so (`[not run: method not allowed]`). The bundled checks use `GET` and `OPTIONS`, and `methods-trace-enabled` uses `TRACE`, which `init` does not write: add it to run that check. `PUT`, `DELETE` and `PATCH` are never sent, even if you list them. |
+| `allowed_methods` | HTTP methods SentiHelx may send to this target. A check whose method is missing is `not_run` with a reason that starts with `method not allowed`, and the plan says so (`[not run: method not allowed]`). The bundled checks use `GET` and `OPTIONS`, and `methods-trace-enabled` uses `TRACE`, which `init` does not write: add it to run that check. `PUT`, `DELETE` and `PATCH` are never sent, even if you list them. |
 | `allow_private` | Default `false`. Set `true` for a target that resolves to a loopback, private, link-local or other reserved address. `sentihelx init` sets it for you when the host is `localhost` or a private or loopback IP. |
 | `follow_redirects` | Accepted only as `false`. Redirects are never followed; the check evaluates the 3xx answer. |
 | `[target.auth.identity_a]`, `[target.auth.identity_b]` | Both or neither. Only `idor-second-identity` sends these credentials. `type` is `bearer` (sent as `Authorization: Bearer <value>`) or `cookie` (`value` is sent as the `Cookie` header). `resource_id` is a single path segment. `label` and `expires_at` are optional; `expires_at` is RFC 3339. |

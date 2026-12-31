@@ -2,7 +2,7 @@
 
 Scan a staging on every change to your main branch, fail the job on findings that are not in your baseline, and keep the reports. The CLI flags and exit codes are in [cli.md](cli.md).
 
-The workflows below need 0.6.0 or newer, for `value_env`, `ca_file`, `--timeout` and several `--format` values. On GitHub, the [action](../README.md#github-actions) is shorter to set up: it writes one format and has no timeout input. To give it a credential, use `value_env` as below and set the variable in the job's `env`.
+The workflows below need 0.6.0 or newer, for `value_env`, `ca_file`, `--timeout` and several `--format` values. On GitHub, the [action](#the-action) is shorter to set up: it writes one format and has no timeout input. To give it a credential, use `value_env` as below and set the variable in the job's `env`.
 
 ## What you commit
 
@@ -41,6 +41,55 @@ The report holds requests and response headers, with known secrets masked, and n
 - Do not run these jobs on pull requests with the secret available: whoever writes the branch also writes both files and the job.
 
 Regenerate the baseline after you fix or accept findings, and when the job warns that the allowlist changed.
+
+## The action
+
+This repository is also an action. It downloads one release for the runner (Linux x86_64, macOS, Windows x86_64), checks its SHA-256 (and, from 0.5.1 on, its build attestation), scans one URL and writes the result to the job summary.
+
+First commit a targets file that lists that URL with `owner = true`, and review changes to it like code. The action never creates it: authorizing a target is a person's decision. Leave credentials out of a committed file: from 0.6.0 on, `value_env` reads them from the environment ([docs/ci.md](#what-you-commit)).
+
+```toml
+# .github/sentihelx-targets.toml
+[[target]]
+url = "https://staging.example.com"
+owner = true
+allowed_methods = ["GET", "OPTIONS"]
+```
+
+```yaml
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # only for the SARIF upload
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: scan
+        uses: helx-systems/SentiHelx@v0.6.1 # release tags of this repository cannot move
+        with:
+          url: https://staging.example.com
+          version: "0.6.1"
+          targets: .github/sentihelx-targets.toml
+          fail-on: high
+          format: sarif
+      - if: always() && steps.scan.outputs.report != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.scan.outputs.report }}
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `url` | required | Target URL, listed in the targets file |
+| `version` | required | SentiHelx release to run |
+| `targets` | `targets.toml` | Path to the allowlist |
+| `sha256` | | Expected digest of the runner's archive, instead of the release's `.sha256` file |
+| `fail-on` | `high` | Gate severity; `""` never fails on findings |
+| `baseline` | | Earlier JSON report ([Baseline](cli.md#baseline)) |
+| `format` | `md` | `md`, `json` or `sarif` |
+
+Outputs: `report` (path of the report) and `exit-code`. The step fails with the scan's exit code: 4 for findings at or above `fail-on`, 5 for an incomplete scan.
 
 ## GitHub Actions
 
