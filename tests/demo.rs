@@ -1,9 +1,8 @@
-//! What the README promises about the demo target, run for real: `scripts/demo_target.py` as it is and with `--fixed`,
-//! with the `targets.toml` that `init` writes and with `targets.example.toml`.
+//! What the README promises about `sentihelx demo`, run for real, and that `scripts/demo_target.py` still gives the same.
 //! In CI Python and Node are mandatory; elsewhere a test without them passes without running (`--nocapture` says so).
 
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Duration;
 
@@ -33,6 +32,21 @@ fn found(names: &[&'static str]) -> Option<&'static str> {
         eprintln!("skipped: none of {names:?} runs");
     }
     program
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sentihelx"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("SENTIHELX_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
 }
 
 struct Demo {
@@ -77,18 +91,7 @@ impl Demo {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sentihelx"));
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("SENTIHELX_") {
-                command.env_remove(name);
-            }
-        }
-        command
-            .current_dir(self.dir.path())
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        run_in(self.dir.path(), args)
     }
 
     fn init(&self) {
@@ -103,36 +106,6 @@ impl Demo {
         let targets = example.replace(listed, &format!("url = \"{}\"", self.url));
         std::fs::write(self.dir.path().join("targets.toml"), targets).unwrap();
     }
-
-    /// The progress lines of a scan: `[1/12] id... VERDICT`.
-    fn scan(&self) -> Vec<String> {
-        let out = self.run(&["scan", &self.url, "--yes"]);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{err}");
-        let lines: Vec<_> = err
-            .lines()
-            .filter(|l| l.starts_with('[') && l.contains("/12] "))
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(lines.len(), 12, "{err}");
-        lines
-    }
-}
-
-fn ending(lines: &[String], end: &str) -> usize {
-    lines
-        .iter()
-        .filter(|l| l.ends_with(&format!("... {end}")))
-        .count()
-}
-
-/// The checks that did not run, as the README names them.
-fn not_run(lines: &[String]) -> Vec<&str> {
-    lines
-        .iter()
-        .filter(|l| l.contains("... NotRun ("))
-        .map(|l| l.split(['.', ' ']).nth(1).unwrap())
-        .collect()
 }
 
 fn promises(sentence: &str) {
@@ -142,52 +115,121 @@ fn promises(sentence: &str) {
     );
 }
 
-fn in_words(n: usize) -> &'static str {
-    [
-        "None", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
-        "Eleven", "Twelve",
-    ][n]
+/// `sentihelx demo` in an empty folder: what it prints and the only file it writes.
+fn built_in(extra: &[&str]) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_in(dir.path(), &[&["demo"], extra].concat());
+    assert!(out.status.success(), "{out:?}");
+    let written: Vec<PathBuf> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    let [report] = &written[..] else {
+        panic!("wrote {written:?}");
+    };
+    let name = report.file_stem().unwrap();
+    assert_eq!(name, "sentihelx-demo-report");
+    (
+        String::from_utf8(out.stderr).unwrap(),
+        std::fs::read_to_string(report).unwrap(),
+    )
 }
 
 #[test]
 fn readme_shows_what_the_demo_gives() {
-    let Some(python) = found(&["python3", "python"]) else {
-        return;
-    };
-    let demo = Demo::start(python, false);
-    demo.init();
-    let lines = demo.scan();
+    let (seen, report) = built_in(&[]);
+    let lines: Vec<&str> = seen
+        .lines()
+        .filter(|l| l.contains("/12] ") && l.contains("... ") || l.starts_with("Result: "))
+        .collect();
+    assert_eq!(lines.len(), 13, "{seen}");
     promises(&format!("```\n{}\n```", lines.join("\n")));
-    let skipped = not_run(&lines);
-    promises(&format!(
-        "{} checks come out `VULNERABLE`. {} did not run.",
-        in_words(ending(&lines, "VULNERABLE")),
-        in_words(skipped.len())
-    ));
+    assert!(report.contains(lines[12]), "{report}");
 
-    demo.use_example();
-    promises(&format!(
-        "all {} come out `VULNERABLE`",
-        ending(&demo.scan(), "VULNERABLE")
-    ));
+    let (fixed, _) = built_in(&["--fixed"]);
+    let result = fixed.lines().find(|l| l.starts_with("Result: ")).unwrap();
+    promises(&format!("`{result}`"));
+    assert!(result.starts_with("Result: 0 problems"), "{result}");
 }
 
+/// Each message the README explains is one that the command prints.
 #[test]
-fn readme_shows_what_the_fixed_demo_gives() {
+fn readme_explains_messages_that_exist() {
     let Some(python) = found(&["python3", "python"]) else {
         return;
     };
-    let demo = Demo::start(python, true);
+    let mut demo = Demo::start(python, false);
+    let unlisted = demo.run(&["scan", &demo.url, "--yes"]);
     demo.init();
-    let lines = demo.scan();
-    let (ok, skipped) = (ending(&lines, "OK"), not_run(&lines));
-    assert_eq!(ok + skipped.len(), 12, "{lines:?}");
-    demo.use_example();
-    promises(&format!(
-        "all {} checks report `OK`. Without it, {ok} report `OK` and `{}` are `NotRun`.",
-        ending(&demo.scan(), "OK"),
-        skipped.join("` and `")
-    ));
+    let scanned = demo.run(&["scan", &demo.url, "--yes"]);
+    demo.server.kill().unwrap();
+    demo.server.wait().unwrap();
+    let refused = demo.run(&["scan", &demo.url, "--yes", "--only", "headers"]);
+    let printed = [unlisted, scanned, refused].map(|o| String::from_utf8(o.stderr).unwrap());
+
+    let readme = read("README.md");
+    let table = readme.split("| Message | What to do |\n|---|---|\n").nth(1);
+    let table = table.unwrap().split("\n\n").next().unwrap();
+    let quoted: Vec<&str> = table
+        .lines()
+        .map(|row| row.split('`').nth(1).unwrap().split("...").next().unwrap())
+        .collect();
+    assert_eq!(quoted.len(), 6, "{quoted:?}");
+    for message in quoted {
+        let seen = printed.iter().any(|text| text.contains(message));
+        assert!(seen, "nothing prints {message}: {printed:?}");
+    }
+}
+
+/// Every run starts its own site and nothing is left: the port of the run before is closed, and a `targets.toml` that is
+/// already in the folder stays as it was.
+#[test]
+fn the_demo_leaves_nothing_running_and_does_not_touch_targets_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = dir.path().join("targets.toml");
+    std::fs::write(&mine, "not even valid").unwrap();
+    let out = run_in(dir.path(), &["demo"]);
+    let seen = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{seen}");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "not even valid");
+    let port = seen.split("http://127.0.0.1:").nth(1).unwrap();
+    let port: String = port.chars().take_while(char::is_ascii_digit).collect();
+    let addr = format!("127.0.0.1:{port}").parse().unwrap();
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_err());
+    // There is no way to point it at anything else.
+    let other = run_in(dir.path(), &["demo", "http://127.0.0.1:9"]);
+    assert_eq!(other.status.code(), Some(2), "{other:?}");
+}
+
+/// The two demos cannot drift apart: same result, issues and verdict in each check.
+#[test]
+fn the_python_demo_gives_the_same_as_the_built_in_one() {
+    let Some(python) = found(&["python3", "python"]) else {
+        return;
+    };
+    let rows = |report: &str| -> Vec<String> {
+        let report: serde_json::Value = serde_json::from_str(report).unwrap();
+        let findings = report["findings"].as_array().unwrap();
+        findings
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {} {} {} {}",
+                    f["test_id"], f["outcome"], f["issues"], f["status_reason"], f["verdict"]
+                )
+            })
+            .collect()
+    };
+    for fixed in [false, true] {
+        let demo = Demo::start(python, fixed);
+        demo.use_example();
+        let out = demo.run(&["scan", &demo.url, "--yes", "--format", "json"]);
+        assert!(out.status.success(), "{out:?}");
+        let python = std::fs::read_to_string(demo.dir.path().join("sentihelx-report.json"));
+        let extra = ["--format", "json", "--fixed"];
+        let (_, own) = built_in(&extra[..if fixed { 3 } else { 2 }]);
+        assert_eq!(rows(&own), rows(&python.unwrap()), "fixed: {fixed}");
+    }
 }
 
 /// The command the viewer gives to generate a report writes one that the viewer opens. A `--report` lost in the page, or
