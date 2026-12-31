@@ -53,7 +53,9 @@ jobs:
       matrix:
         include:
           # 22.04, not latest: the oldest glibc keeps the binary running on more distributions.
+          # GitHub retires the 22.04 images on 2027-04-17, with brownouts from 2027-03-23 (actions/runner-images#14254).
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-latest, target: aarch64-apple-darwin }
           # Cross-compiled from the arm64 runner: Intel macOS runners are being retired.
           - { os: macos-latest, target: x86_64-apple-darwin }
@@ -123,7 +125,7 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          test "$(ls *.sha256 | wc -l)" -eq 4
+          test "$(ls *.sha256 | wc -l)" -eq 5
           sha256sum -c *.sha256
 
       - name: Attest the archives
