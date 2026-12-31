@@ -1,0 +1,223 @@
+name: Probe arm64 (temporary)
+on:
+  push:
+    branches: [ci/linux-arm64]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    env:
+      TAG: v0.6.1
+      TARGET: aarch64-unknown-linux-gnu
+      EXT: tar.gz
+      ARCH: ""
+      URL: http://127.0.0.1:3000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.89.0
+          targets: aarch64-unknown-linux-gnu
+      - name: Build and package as release.yml does
+        shell: bash
+        run: |
+          uname -m
+          ldd --version | head -1
+          cargo build --release --locked --target "$TARGET"
+          T=$(cd "$RUNNER_TEMP" && pwd)
+          NAME="sentihelx-$TAG-$TARGET"
+          mkdir -p "$T/dl/$NAME"
+          cp "target/$TARGET/release/sentihelx" README.md LICENSE-MIT LICENSE-APACHE tools/report-viewer.html "$T/dl/$NAME/"
+          cd "$T/dl"
+          tar -czf "$NAME.tar.gz" "$NAME"
+          shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+          file "$NAME/sentihelx"
+          echo "highest glibc symbol: $(objdump -T "$NAME/sentihelx" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          { echo "T=$T"; echo "NAME=$NAME"; } >> "$GITHUB_ENV"
+      - name: Extract and check the version
+        shell: bash
+        run: |
+          cd "$T/dl"
+          if [ "$EXT" = zip ]; then python -m zipfile -e "$NAME.$EXT" .; BIN="$T/dl/$NAME/sentihelx.exe"; else tar -xzf "$NAME.$EXT"; BIN="$T/dl/$NAME/sentihelx"; fi
+          test -f "$BIN" || { echo "binary not found at $BIN"; ls -R; exit 1; }
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          if [ -n "$ARCH" ]; then
+            archs=$(lipo -archs "$BIN")
+            echo "lipo -archs: $archs"
+            [ "$archs" = "$ARCH" ] || { echo "expected $ARCH, got $archs"; exit 1; }
+          fi
+          version=$("$BIN" --version)
+          echo "--version: $version"
+          [[ "$version" == "sentihelx ${TAG#v}" ]] || { echo "version is not exactly sentihelx ${TAG#v}"; exit 1; }
+          "$BIN" checks > "$T/checks.out"
+          head -3 "$T/checks.out"
+
+      # Tests the command the README documents for the quarantine flag. It does not prove that
+      # Gatekeeper blocks the binary: that needs a download through a browser.
+      - name: Clear the macOS quarantine flag as the README says
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cd "$T/dl/$NAME"
+          xattr -w com.apple.quarantine "0081;$(printf %x $(date +%s));Safari;" ./sentihelx
+          xattr -p com.apple.quarantine ./sentihelx || { echo "the quarantine flag was not set"; exit 1; }
+          xattr -d com.apple.quarantine ./sentihelx
+          if xattr -p com.apple.quarantine ./sentihelx 2>/dev/null; then echo "the flag is still there"; exit 1; fi
+          ./sentihelx --version
+
+      # The built-in demo, as a new user runs it: an empty folder, no file and no other program.
+      - name: demo
+        shell: bash
+        run: |
+          mkdir "$T/first" "$T/first-fixed"
+          cd "$T/first"
+          "$BIN" demo > demo.out 2>&1 || { cat demo.out; exit 1; }
+          cat demo.out
+          grep -q '^Result: 12 problems' demo.out || { echo "expected 12 problems"; exit 1; }
+          test -s sentihelx-demo-report.md || { echo "sentihelx-demo-report.md was not written"; exit 1; }
+          cd "$T/first-fixed"
+          "$BIN" demo --fixed > demo.out 2>&1 || { cat demo.out; exit 1; }
+          cat demo.out
+          grep -q '^Result: 0 problems, 12 OK, 0 not checked' demo.out || { echo "expected a clean result"; exit 1; }
+
+      - name: Start the demo target
+        shell: bash
+        run: |
+          PY=python3
+          if [ "$RUNNER_OS" = Windows ]; then PY=python; fi
+          LOG="$T/demo.log"
+          "$PY" -u scripts/demo_target.py --port 3000 > /dev/null 2> "$LOG" &
+          {
+            echo "DEMO_PID=$!"
+            echo "LOG=$LOG"
+          } >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null "$URL/"; then echo "demo target answers (try $i)"; exit 0; fi
+            sleep 1
+          done
+          echo "the demo target did not answer on $URL"
+          cat "$LOG"
+          exit 1
+
+      - name: init --i-own-this
+        shell: bash
+        run: |
+          mkdir "$T/work"
+          cd "$T/work"
+          "$BIN" init "$URL" --i-own-this
+          cat targets.toml
+          grep -q '^owner = true' targets.toml || { echo "owner = true missing from targets.toml"; exit 1; }
+
+      - name: scan
+        shell: bash
+        run: |
+          reqs() { grep -c '^\[demo_target\]' "$LOG" || true; }
+          cd "$T/work"
+          before=$(reqs)
+          set +e
+          "$BIN" scan "$URL" --yes > scan.out 2> scan.err
+          rc=$?
+          set -e
+          cat scan.err
+          # docs/cli.md: exit 0 for a scan with findings and no --fail-on.
+          [ "$rc" = 0 ] || { echo "scan exited $rc, expected 0"; exit 1; }
+          vuln=$(grep -c VULNERABLE scan.err || true)
+          # With the targets.toml init writes (no second identity, no TRACE): v0.1.0 has 7 VULNERABLE of 8, later releases 10 of 12.
+          want=10; [ "$TAG" = v0.1.0 ] && want=7
+          [ "$vuln" = "$want" ] || { echo "expected $want VULNERABLE lines, got $vuln"; exit 1; }
+          grep -q 'idor-second-identity... NotRun' scan.err || { echo "idor-second-identity did not come out NotRun"; exit 1; }
+          [ "$TAG" = v0.1.0 ] || grep -q 'methods-trace-enabled... NotRun' scan.err || { echo "methods-trace-enabled did not come out NotRun"; exit 1; }
+          test -s sentihelx-report.md || { echo "sentihelx-report.md was not written"; exit 1; }
+          after=$(reqs)
+          echo "demo requests: $((after - before))"
+          [ "$after" -gt "$before" ] || { echo "the demo target received no requests"; exit 1; }
+
+      - name: Install expect
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y expect
+
+      # Confirmation prompts through a real PTY. Not on Windows: see the note at the top.
+      - name: Prompts with expect
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          reqs() { grep -c '^\[demo_target\]' "$LOG" || true; }
+          cat > "$T/pty.exp" <<'EOF'
+          # usage: pty.exp <bin> <subcommand> <url> <prompt> <answer> [<prompt> <answer> ...]
+          set timeout 30
+          set bin [lindex $argv 0]
+          set sub [lindex $argv 1]
+          set url [lindex $argv 2]
+          spawn $bin $sub $url
+          foreach {prompt ans} [lrange $argv 3 end] {
+            expect {
+              -ex $prompt { send $ans }
+              timeout { puts "\nTIMEOUT waiting for: $prompt"; exit 99 }
+              eof { puts "\nEOF before: $prompt"; exit 98 }
+            }
+          }
+          expect eof
+          catch wait result
+          exit [lindex $result 3]
+          EOF
+          OWN="Do you own or have permission to test $URL? [y/N]"
+          SEND="Send these checks to the target? [y/N]"
+
+          echo "== init, answer y"
+          mkdir "$T/e1" && cd "$T/e1"
+          expect "$T/pty.exp" "$BIN" init "$URL" "$OWN" y
+          grep -q '^owner = true' targets.toml || { echo "init y: owner = true missing"; exit 1; }
+
+          echo; echo "== init, answer n"
+          mkdir "$T/e2" && cd "$T/e2"
+          before=$(reqs)
+          rc=0; expect "$T/pty.exp" "$BIN" init "$URL" "$OWN" n || rc=$?
+          [ "$rc" = 2 ] || { echo "init n: exit $rc, expected 2"; exit 1; }
+          [ ! -e targets.toml ] || { echo "init n: targets.toml was written"; exit 1; }
+          [ "$(reqs)" = "$before" ] || { echo "init n: the demo received requests"; exit 1; }
+
+          echo; echo "== scan of an unlisted url: y to ownership, n to sending"
+          mkdir "$T/e3" && cd "$T/e3"
+          before=$(reqs)
+          rc=0; expect "$T/pty.exp" "$BIN" scan "$URL" "$OWN" y "$SEND" n || rc=$?
+          [ "$rc" = 2 ] || { echo "scan n: exit $rc, expected 2"; exit 1; }
+          [ "$(reqs)" = "$before" ] || { echo "scan n: the demo received requests"; exit 1; }
+          echo; echo "expect cases passed"
+
+      - name: Demo target log
+        if: failure()
+        shell: bash
+        run: cat "$LOG" || true
+
+      - name: Stop the demo target
+        if: always() && env.DEMO_PID != ''
+        shell: bash
+        run: kill "$DEMO_PID" || true
+
+      # No release carries the archive yet: curl and gh are stand-ins that hand action.sh the one built above.
+      - name: action.sh on Linux ARM64 with the built archive
+        shell: bash
+        run: |
+          mkdir "$T/shim"
+          printf '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "$T/dl/$(echo "$2" | sed s/v0.6.2/v0.6.1/)" "$2"\n' > "$T/shim/curl"
+          gh attestation verify --help > /dev/null
+          printf '#!/bin/sh\nexit 0\n' > "$T/shim/gh"
+          chmod +x "$T/shim/"*
+          mkdir "$T/act" && cd "$T/dl"
+          cp -r "$NAME" "$T/act/sentihelx-v0.6.2-$TARGET"
+          tar -czf "sentihelx-v0.6.2-$TARGET.tar.gz" -C "$T/act" "sentihelx-v0.6.2-$TARGET"
+          shasum -a 256 "sentihelx-v0.6.2-$TARGET.tar.gz" > "sentihelx-v0.6.2-$TARGET.tar.gz.sha256"
+          printf '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "$T/dl/$2" "$2"\n' > "$T/shim/curl"
+          cd "$GITHUB_WORKSPACE"
+          python3 -u scripts/demo_target.py --port 3001 --fixed > /dev/null 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:3001/
+          printf '[[target]]\nurl = "http://127.0.0.1:3001"\nowner = true\nallowed_methods = ["GET", "OPTIONS"]\nallow_private = true\n' > act-targets.toml
+          T="$T" PATH="$T/shim:$PATH" INPUT_URL=http://127.0.0.1:3001 INPUT_VERSION=0.6.2 INPUT_TARGETS=act-targets.toml INPUT_FORMAT=md INPUT_FAIL_ON=low bash scripts/action.sh
+          grep -q 'exit-code=0' "$GITHUB_OUTPUT"
+      - name: Test suite, natively
+        shell: bash
+        run: cargo test --locked
