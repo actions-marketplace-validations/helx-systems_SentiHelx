@@ -64,7 +64,7 @@ jobs:
             {os: "macos-15-intel", target: "x86_64-apple-darwin", ext: "tar.gz", arch: "x86_64"},
             {os: "ubuntu-latest", target: "x86_64-unknown-linux-gnu", ext: "tar.gz"},
             {os: "windows-latest", target: "x86_64-pc-windows-msvc", ext: "zip"}
-          ] + if $arm then [{os: "ubuntu-22.04-arm", target: "aarch64-unknown-linux-gnu", ext: "tar.gz"}] else [] end)}')
+          ] + if $arm then [{os: "ubuntu-24.04-arm", target: "aarch64-unknown-linux-gnu", ext: "tar.gz"}] else [] end)}')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           [ "$after_061" = true ] || echo "::notice::$TAG has no Linux arm64 binary and no demo command (both came after v0.6.1): neither is tested"
 

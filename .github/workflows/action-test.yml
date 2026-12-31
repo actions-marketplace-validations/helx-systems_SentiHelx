@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     env:
       VERSION: "0.6.1"
       # On Linux arm64 the action runs a scan only with a release newer than this one.
@@ -43,6 +43,25 @@ jobs:
           if out=$(bash scripts/action.sh 2>&1); then echo "$out"; echo "expected a failure"; exit 1; fi
           echo "$out"
           grep -q 'has no Linux arm64 binary' <<< "$out"
+
+      # No release has the archive yet: a stand-in curl records what the action asks for and then fails.
+      - name: A newer release is asked for the Linux arm64 archive
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        shell: bash
+        env:
+          INPUT_URL: http://127.0.0.1:3000
+          INPUT_VERSION: "0.7.0"
+          INPUT_TARGETS: README.md
+          INPUT_FORMAT: md
+        run: |
+          shim=$(mktemp -d)
+          printf '#!/bin/sh\nfor last; do :; done\necho "$last" >> "%s/urls"\nexit 22\n' "$shim" > "$shim/curl"
+          chmod +x "$shim/curl"
+          if out=$(PATH="$shim:$PATH" bash scripts/action.sh 2>&1); then echo "$out"; echo "expected a failure"; exit 1; fi
+          echo "$out"
+          cat "$shim/urls" || true
+          want=https://github.com/helx-systems/SentiHelx/releases/download/v0.7.0/sentihelx-v0.7.0-aarch64-unknown-linux-gnu.tar.gz
+          [ "$(cat "$shim/urls")" = "$want" ] || { echo "expected one download: $want"; exit 1; }
 
       # A test fixture for the loopback demo. A real repository commits its targets file.
       - name: Start the demo targets
