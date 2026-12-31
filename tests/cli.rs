@@ -1664,13 +1664,8 @@ fn fail_on_incomplete_scan_exits_5() {
 
 #[test]
 fn fail_on_with_an_unreachable_target_exits_5_not_0() {
-    // Bind and drop: the port is free and nothing listens on it, so every check ends NotRun.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let env = Env::new(port, false);
+    // Port 1: nobody listens there, and no parallel test can be given it as a free port.
+    let env = Env::new(1, false);
     let o = env.scan(&env.url(), &["--yes", "--fail-on", "critical"], &[]);
     assert_eq!(code(&o), 5, "{}{}", out(&o), err(&o));
     assert!(
@@ -3853,27 +3848,30 @@ fn checks_lists_the_enabled_checks_on_stdout_with_their_categories() {
         .output()
         .unwrap();
     assert_eq!(out(&o2), table);
-    let rows: Vec<Vec<&str>> = table
+    // Each value makes sense without its column: a screen reader does not read the header again on each line.
+    let got: Vec<(&str, &str, &str)> = table
         .lines()
         .skip(1)
-        .map(|l| l.split_whitespace().collect())
+        .map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            (words[0], words[1], l.rsplit_once("  ").unwrap().1)
+        })
         .collect();
-    let got: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r[0], r[1], r[r.len() - 1])).collect();
     assert_eq!(
         got,
         [
-            ("headers-csp-script-unsafe", "headers", "no"),
-            ("headers-csp-style-unsafe", "headers", "no"),
-            ("cors-reflected-credentials", "cors", "no"),
-            ("auth-bypass-admin", "auth", "no"),
-            ("idor-second-identity", "idor", "yes"),
-            ("cookies-flags", "cookies", "no"),
-            ("cookies-samesite", "cookies", "no"),
-            ("headers-security-basic", "headers", "no"),
-            ("exposed-files", "exposure", "no"),
-            ("methods-allow-dangerous", "methods", "no"),
-            ("methods-trace-enabled", "methods", "no"),
-            ("open-redirect-param", "redirect", "no"),
+            ("headers-csp-script-unsafe", "headers", "no credentials"),
+            ("headers-csp-style-unsafe", "headers", "no credentials"),
+            ("cors-reflected-credentials", "cors", "no credentials"),
+            ("auth-bypass-admin", "auth", "no credentials"),
+            ("idor-second-identity", "idor", "needs credentials"),
+            ("cookies-flags", "cookies", "no credentials"),
+            ("cookies-samesite", "cookies", "no credentials"),
+            ("headers-security-basic", "headers", "no credentials"),
+            ("exposed-files", "exposure", "no credentials"),
+            ("methods-allow-dangerous", "methods", "no credentials"),
+            ("methods-trace-enabled", "methods", "no credentials"),
+            ("open-redirect-param", "redirect", "no credentials"),
         ]
     );
     assert!(!table.contains("legacy-probe-disabled"), "{table}");

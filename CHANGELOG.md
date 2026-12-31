@@ -17,13 +17,16 @@ A script that reads the terminal output needs a look: without an LLM the summary
 
 - `sentihelx demo` scans a small website with deliberate flaws that runs inside the command: no Python, clone or `targets.toml` needed. `--fixed` shows a clean result.
 - Each problem says why it matters, in plain words: `Why it matters` in the Markdown report, the viewer and SARIF, and `impact` in the JSON report (`sentihelx.report/1` only gains the key).
+- A Linux arm64 binary (`aarch64-unknown-linux-gnu`), also supported by the GitHub Action.
 
 ### Changed
 
 - The Markdown report starts with the problems, worst first. It used to say `Findings: 12` with nothing wrong. Each section says `problem`, `OK` or `not checked` in its title, and without an LLM no finding carries the label `needs_review`.
 - The suggested fixes say where to make the change. The texts that the LLM reads, the checks and what makes them `VULNERABLE` are the same.
 - A refused connection, a target that is not listed, a missing second identity and a method that is not allowed say what to do next.
+- `sentihelx checks` ends each line with `needs credentials` or `no credentials`, where it said `yes` or `no`: a screen reader no longer needs the column header.
 - The README goes from installing to a first report to your own site. The details moved to `docs/`, and the LLM figures to `docs/llm.md`, with a note that they are older than the current checks.
+- The crate package no longer ships the integration tests, their TLS fixtures or the repository scripts.
 
 ### Fixed
 
