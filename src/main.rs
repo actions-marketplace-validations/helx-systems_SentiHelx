@@ -444,15 +444,22 @@ fn demo(args: &DemoArgs) -> Result<(), CliError> {
     .map_err(config_err)?;
     let target = scan::authorize(&targets, &url).map_err(config_err)?;
     let catalog = config::load_catalog(config::DEFAULT_CATALOG).map_err(config_err)?;
+    let report = PathBuf::from(format!("sentihelx-demo-report.{}", args.format.name()));
     let planned = Planned {
         target,
         prepared: scan::prepare(&catalog, target, &None).map_err(config_err)?,
-        reports: vec![(
-            args.format,
-            format!("sentihelx-demo-report.{}", args.format.name()).into(),
-        )],
+        reports: vec![(args.format, report.clone())],
     };
-    check_reports(std::slice::from_ref(&planned))?;
+    AtomicFileWriter {
+        path: report.clone(),
+    }
+    .check()
+    .map_err(|e| {
+        config_err(format!(
+            "cannot write {}: {e}. Fix: run it in a folder where you can create files",
+            report.display()
+        ))
+    })?;
     let site = if args.fixed {
         "a small website with its flaws fixed"
     } else {
@@ -685,22 +692,7 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
         eprintln!("--dry-run: no request was sent.");
         return Ok(());
     }
-    check_reports(&planned)?;
-    confirm(args.yes, n)?;
-    if backend.is_none() {
-        eprintln!(
-            "No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."
-        );
-    }
-
-    if n == 1 {
-        return run_target(args, backend.as_ref(), &planned[0], baseline.as_ref());
-    }
-    run_batch(args, backend.as_ref(), &planned)
-}
-
-/// Before any request: a scan whose report cannot be written is lost.
-fn check_reports(planned: &[Planned]) -> Result<(), CliError> {
+    // Before any request: a scan whose report cannot be written is lost.
     for (_, path) in planned.iter().flat_map(|p| &p.reports) {
         if path != Path::new("-") {
             AtomicFileWriter { path: path.clone() }
@@ -716,7 +708,17 @@ fn check_reports(planned: &[Planned]) -> Result<(), CliError> {
                 })?;
         }
     }
-    Ok(())
+    confirm(args.yes, n)?;
+    if backend.is_none() {
+        eprintln!(
+            "No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."
+        );
+    }
+
+    if n == 1 {
+        return run_target(args, backend.as_ref(), &planned[0], baseline.as_ref());
+    }
+    run_batch(args, backend.as_ref(), &planned)
 }
 
 /// The report file of each format before the per-target suffix. One format keeps `--report`, the environment
@@ -1592,7 +1594,7 @@ fn init(args: &InitArgs) -> Result<(), CliError> {
     if !args.i_own_this && !interactive() {
         return Err(CliError::new(
             EXIT_DECLINED,
-            "no interactive terminal: nothing was written. Fix: ask the owner of the target to run `sentihelx init <url>` in a terminal",
+            format!("no interactive terminal: nothing was written. Fix: ask the owner of the target to run `sentihelx init {shown}` in a terminal"),
         ));
     }
     add_target(&targets_path, url, args.i_own_this)?;

@@ -10,7 +10,7 @@ A CI job that is green today can turn red:
 
 - A 500 on the whole site makes a check `degraded`, where it was `not_run`. With `--fail-on` that exits 5 at or above the threshold, even if the 500 started halfway through the scan and other checks had finished. Scan again once the app answers.
 
-A script that reads the terminal output needs a look: without an LLM the last line counts problems (`Result: 10 problems (...)`) and no longer labels, and the reasons of `not_run` are longer. They start with the same words.
+A script that reads the terminal output needs a look: without an LLM the summary line counts problems (`Result: 10 problems (...)`) and no longer labels, and the reasons of `not_run` are longer. They start with the same words.
 
 ### Added
 
@@ -19,8 +19,8 @@ A script that reads the terminal output needs a look: without an LLM the last li
 
 ### Changed
 
-- The Markdown report starts with the problems, worst first. It used to say `Findings: 12` with nothing wrong. Without an LLM, checks with no problem no longer carry the label `needs_review`.
-- The suggested fixes say where to make the change. The texts that the LLM reads, the checks and their verdicts are the same.
+- The Markdown report starts with the problems, worst first. It used to say `Findings: 12` with nothing wrong. Each section says `problem`, `OK` or `not checked` in its title, and without an LLM no finding carries the label `needs_review`.
+- The suggested fixes say where to make the change. The texts that the LLM reads, the checks and what makes them `VULNERABLE` are the same.
 - A refused connection, a target that is not listed, a missing second identity and a method that is not allowed say what to do next.
 - The README goes from installing to a first report to your own site. The details moved to `docs/`, and the LLM figures to `docs/llm.md`, with a note that they are older than the current checks.
 

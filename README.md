@@ -61,18 +61,18 @@ sentihelx init http://localhost:8080
 sentihelx scan http://localhost:8080
 ```
 
-`init` asks whether the site is yours and adds it to `targets.toml`, in the current folder: that file is the list of sites SentiHelx may contact. `scan` shows what it will send, asks you to confirm and writes `sentihelx-report.md`, which replaces the one of the scan before. Without a terminal to answer in, `init --i-own-this` and `scan --yes` skip the questions.
+`init` asks whether the site is yours and adds it to `targets.toml`, in the current folder: that file is the list of sites SentiHelx may contact. `scan` shows what it will send, asks you to confirm and writes `sentihelx-report.md`, which replaces the one of the scan before. Without a terminal to answer in, `scan --yes` skips the question for a site already on the list; adding one is for its owner, in a terminal.
 
 What you may see:
 
 | Message | What to do |
 |---|---|
-| `is not in targets.toml` | The address is not on your list. If the site is yours, run the `sentihelx init` command it shows. |
+| `is not in targets.toml` | The address is not on your list. If the site is yours, run the `sentihelx init` command it shows. `localhost` and `127.0.0.1` count as two addresses. |
 | `connection refused, nothing is listening on that port` | Start your app, or check the address and the port. |
 | `NotRun (...)` | That check did not apply or lacks something, and the reason says what. It is not a pass. |
 | `NotRun (second identity missing...)` | See [Compare two users](#compare-two-users). |
 | `NotRun (method not allowed...)` | `init` allows only `GET` and `OPTIONS`. To check TRACE too, make it `allowed_methods = ["GET", "OPTIONS", "TRACE"]` in `targets.toml`. |
-| `Degraded (...)` or `TimedOut (...)` | The site did not answer well enough to judge. Scan again when it does. |
+| `Degraded (...)` or `TimedOut (...)` | The site did not answer well enough to judge. Scan again when it does. If the reason is `credential rejected (401)`, put a valid credential in `targets.toml` first. |
 
 If your admin page, login page or API is not at `/admin`, `/login` or `/api/*`, say where it is under [`[target.paths]`](docs/cli.md#path-overrides).
 
@@ -115,7 +115,7 @@ The files under `docs/` are not in the download; they are [in the repository](ht
 
 ```
 sentihelx checks                                 # list the checks
-sentihelx scan <url> --profile quick             # headers, cors, cookies, exposure; no credentials
+sentihelx scan <url> --profile quick             # headers, cors, cookies, exposure; needs no credentials
 sentihelx scan <url> --only cors,headers         # categories of your choice
 sentihelx scan --all                             # every target in targets.toml
 sentihelx scan <url> --format json               # sentihelx-report.json; sarif too
