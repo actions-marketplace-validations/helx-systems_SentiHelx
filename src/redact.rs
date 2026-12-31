@@ -59,6 +59,126 @@ pub(crate) fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A text to look for a value in: its bytes in ASCII lowercase, with `+` as a space, and for each one the range of the
+/// original text it stands for.
+pub(crate) struct Layer {
+    pub bytes: Vec<u8>,
+    pub origin: Vec<(usize, usize)>,
+}
+
+/// `s` as written, then with one more layer of percent, HTML and JSON escapes undone each time, until there are none.
+/// Layer by layer, because a `\` that is data and the `\` of an outer escape next to it would read as one.
+// shortcut: 8 layers, so that a hostile `%252525...` costs no more; raise it if a target nests deeper.
+pub(crate) fn unescaped_layers(s: &str) -> Vec<Layer> {
+    let mut layers = vec![Layer {
+        bytes: s.bytes().map(fold).collect(),
+        origin: (0..s.len()).map(|at| (at, at + 1)).collect(),
+    }];
+    while layers.len() <= 8 {
+        let from = &layers[layers.len() - 1];
+        let mut to = Layer {
+            bytes: Vec::with_capacity(from.bytes.len()),
+            origin: Vec::with_capacity(from.bytes.len()),
+        };
+        let mut at = 0;
+        while at < from.bytes.len() {
+            let Some((len, decoded)) = escape(&from.bytes[at..]) else {
+                to.bytes.push(from.bytes[at]);
+                to.origin.push(from.origin[at]);
+                at += 1;
+                continue;
+            };
+            let range = (from.origin[at].0, from.origin[at + len - 1].1);
+            to.origin.resize(to.origin.len() + decoded.len(), range);
+            to.bytes.extend(decoded.into_iter().map(fold));
+            at += len;
+        }
+        if to.bytes.len() == from.bytes.len() {
+            break;
+        }
+        layers.push(to);
+    }
+    layers
+}
+
+fn fold(byte: u8) -> u8 {
+    if byte == b'+' {
+        b' '
+    } else {
+        byte.to_ascii_lowercase()
+    }
+}
+
+/// The escape that `s`, in lowercase, starts with: its length and what it stands for.
+fn escape(s: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let number = |digits: &[u8], radix| {
+        let digits = std::str::from_utf8(digits).ok()?;
+        // `from_str_radix` takes a sign.
+        let all = !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix));
+        u32::from_str_radix(digits, radix).ok().filter(|_| all)
+    };
+    let char = |code| Some(char::from_u32(code)?.to_string().into_bytes());
+    match s {
+        [b'%', a, b, ..] => Some((3, vec![u8::try_from(number(&[*a, *b], 16)?).ok()?])),
+        [b'\\', b'u', a, b, c, d, ..] => Some((6, char(number(&[*a, *b, *c, *d], 16)?)?)),
+        [b'\\', b'x', a, b, ..] => Some((4, char(number(&[*a, *b], 16)?)?)),
+        [b'\\', c @ (b'"' | b'\'' | b'/' | b'\\'), ..] => Some((2, vec![*c])),
+        [b'&', rest @ ..] => {
+            // `&#x0000002F;` is as long as they come.
+            let end = rest.iter().take(11).position(|b| *b == b';')?;
+            let decoded = match &rest[..end] {
+                [b'#', b'x', digits @ ..] => char(number(digits, 16)?)?,
+                [b'#', digits @ ..] => char(number(digits, 10)?)?,
+                name => vec![HTML_NAMES.iter().find(|(n, _)| n.as_bytes() == name)?.1],
+            };
+            Some((end + 2, decoded))
+        }
+        _ => None,
+    }
+}
+
+/// The HTML names of the ASCII characters that have one.
+const HTML_NAMES: [(&str, u8); 38] = [
+    ("amp", b'&'),
+    ("lt", b'<'),
+    ("gt", b'>'),
+    ("quot", b'"'),
+    ("apos", b'\''),
+    ("excl", b'!'),
+    ("num", b'#'),
+    ("dollar", b'$'),
+    ("percnt", b'%'),
+    ("lpar", b'('),
+    ("rpar", b')'),
+    ("ast", b'*'),
+    ("midast", b'*'),
+    ("plus", b'+'),
+    ("comma", b','),
+    ("period", b'.'),
+    ("sol", b'/'),
+    ("colon", b':'),
+    ("semi", b';'),
+    ("equals", b'='),
+    ("quest", b'?'),
+    ("commat", b'@'),
+    ("lsqb", b'['),
+    ("lbrack", b'['),
+    ("bsol", b'\\'),
+    ("rsqb", b']'),
+    ("rbrack", b']'),
+    ("hat", b'^'),
+    ("lowbar", b'_'),
+    ("underbar", b'_'),
+    ("grave", b'`'),
+    ("lcub", b'{'),
+    ("lbrace", b'{'),
+    ("verbar", b'|'),
+    ("vert", b'|'),
+    ("rcub", b'}'),
+    ("rbrace", b'}'),
+    ("nbsp", b' '),
+];
+
 fn is_sensitive(name: &str) -> bool {
     let lower = pct_decode(name).to_ascii_lowercase();
     PATTERNS.iter().any(|p| lower.contains(p))
