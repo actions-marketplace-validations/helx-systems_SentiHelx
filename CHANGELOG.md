@@ -4,15 +4,43 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Upgrading from 0.6.0
+
+A CI job that is green today can turn red:
+
+- A check that used to say `OK` because of an error page is now `not_run`: the page it judges answers 400 or more, the site answers errors at `/` too (a 403 from a WAF, a 404 from a missing deploy), or a 5xx on the protected path of `auth-bypass-admin`. If no check ran, `--fail-on` exits 5. Point `[target.paths]` at pages of the app that answer 2xx; an API with no page at `/` sets `[target.paths] headers-security-basic` to one that does. From a CI runner that a WAF blocks, let the runner through.
+- `--fail-on` exits 5 when no check at or above the threshold ran, even if lower ones did. It used to exit 0. Read the `not_run` reasons of those checks: give them a page or route to judge, pass the access wall, or lower the threshold if those checks do not apply to the app.
+- A report path that is a file the command reads, or that cannot be written, exits 1 before any request.
+- A status from 520 to 530 makes a check `degraded`, which exits 5 at or above the threshold.
+- `cors-reflected-credentials` reads a GET whenever no preflight reflects a foreign origin. It is `not_run`, where it said `OK`, if `GET` is not in `allowed_methods` (add it) or if the path answers GET with an error and no `Access-Control-Allow-Origin` (point `[target.paths]` at an API route that answers a 2xx, with `[target.credential]` if it needs a login).
+- `auth-bypass-admin` is `not_run` when the path redirects to a page below it (point `[target.paths]` at that page), and `exposed-files` is `not_run` when a probe cannot be judged (an encoded body, or a marker the random path also shows).
+- New findings, which exit 4: a CSP that spells `*` with a scheme or port, and a GET that reflects an origin behind a preflight that does not.
+
 ### Changed
 
 - The report viewer opens on a panel with one lamp per check, next to the verdict; the critical and high ones that require action are the brightest. Selecting a lamp opens its evidence and its fix, and the most severe finding starts open. On a wide screen the evidence and the fix sit side by side.
 - The report viewer says `12 vulnerable to review by hand` when there was no LLM triage. It used to say `12 to review by hand`, without the color it keeps for problems, although `--fail-on` counts those findings.
 - Before a report is loaded, the viewer lists the question behind each of the 12 checks.
 - When no check finished and all of them give the same reason, the viewer says it once at the top.
+- The report viewer says that not run checks make `--fail-on` exit 5 when none at or above the threshold ran.
+- A full scan sends a few more requests: when a check gets an answer of 400 or more, it asks a second page to tell whether the whole site answers that.
 
 ### Fixed
 
+- A wall or an outage no longer gives `OK` or `fixed`: with the whole site answering 403, 404, 400, 501 or any other error, the checks are `not_run`. So are `auth-bypass-admin` and `exposed-files` when `/` answers a different error than the rest, or when a firewall starts to block halfway. A 520 to 530 (Cloudflare not reaching the origin) is `degraded`.
+- The headers and cookies of an error page are no longer judged as the app's: a finding stands, anything else is `not_run`.
+- `auth-bypass-admin` is `not_run`, not `OK`, when the protected path answers a 5xx.
+- `cors-reflected-credentials` finds a GET that reflects the origin when the preflight answers a fixed origin or `*`.
+- A CSP source such as `https://*`, `*:*` or `*:443` counts as `*`, in `script-src` and in `frame-ancestors`.
+- `auth-bypass-admin` no longer says `OK` when the protected path redirects to a page below it that is not a sign-in page.
+- `--fail-on` no longer exits 0 when every check at or above the threshold was not run.
+- `--report` cannot replace `targets.toml`, the catalog, `sentihelx.toml`, `--config` or a `ca_file` of the scanned targets.
+- A report path that is a directory, is in a missing folder or is read-only is refused before the requests, and with several formats one that fails does not stop the others.
+- A baseline saved with a UTF-8 byte order mark is accepted.
+- Reports and the LLM prompt mask more forms of the values declared in `targets.toml`.
+- `ticket` and `SAMLResponse` in URLs and Google API keys (`AIza`) are masked.
+- Wording of an `exposed-files` marker and of the `follow_redirects` error.
+- `exposed-files` no longer says `OK` for a file that comes with a `Content-Encoding`, or `VULNERABLE` for a page that repeats the path it was asked.
 - The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.
 - In forced-colors mode, the severity counts at the top of the viewer showed as empty gauges.
 

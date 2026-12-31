@@ -271,16 +271,15 @@ fn secrets(target: &Target) -> Vec<String> {
             .map(|(_, plain)| plain)
             .collect();
         forms.extend(decoded);
+        // Letter case is not listed: `pre_scrub` ignores it.
         for form in forms.clone() {
             let encoded = percent_encode(&form);
-            // Some servers re-encode with lowercase hex digits (`%2f`); only the escapes change, never the secret's letters.
-            let lower = lower_escapes(&encoded);
-            if lower != encoded {
-                forms.push(lower.replace("%20", "+"));
-                forms.push(lower);
-            }
-            forms.push(encoded.replace("%20", "+"));
+            let plus = encoded.replace("%20", "+");
+            forms.push(percent_encode(&plus));
+            forms.push(percent_encode(&encoded));
+            forms.push(plus);
             forms.push(encoded);
+            forms.extend(html_escapes(&form));
             let j_esc = json_escape(&form);
             if j_esc != form {
                 forms.push(j_esc.clone());
@@ -322,25 +321,22 @@ fn percent_encode(s: &str) -> String {
     })
 }
 
-/// `s` with the two hex digits of every `%XX` escape lowercased. It only receives `percent_encode` output, where a
-/// `%` always starts an escape (a literal one is `%25`).
-fn lower_escapes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut left = 0u8;
-    for c in s.chars() {
-        out.push(if left > 0 { c.to_ascii_lowercase() } else { c });
-        left = if c == '%' { 2 } else { left.saturating_sub(1) };
-    }
-    out
+/// `s` as HTML escapers write it: `&`, `<` and `>` always; each quote either as is or as an entity.
+fn html_escapes(s: &str) -> impl Iterator<Item = String> {
+    let text = s
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    ["\"", "&quot;"].into_iter().flat_map(move |double| {
+        let text = text.replace('"', double);
+        ["'", "&#39;", "&#x27;"].map(|single| text.replace('\'', single))
+    })
 }
 
 /// Last barrier: even if the target repeats a credential in plain text, it does not reach the Finding.
 fn scrub(text: &str, secrets: &[String]) -> String {
-    let mut out = redact::strip_ansi(text);
-    for s in secrets {
-        out = out.replace(s.as_str(), MASK);
-    }
-    out
+    let out = redact::strip_ansi(text);
+    pre_scrub(&out, secrets)
 }
 
 /// Replaces the declared credentials in raw text. It runs before the heuristic masking: that one can
@@ -349,7 +345,25 @@ fn scrub(text: &str, secrets: &[String]) -> String {
 fn pre_scrub(text: &str, secrets: &[String]) -> String {
     secrets
         .iter()
-        .fold(text.to_owned(), |out, s| out.replace(s.as_str(), MASK))
+        .fold(text.to_owned(), |out, s| mask_any_case(out, s))
+}
+
+/// `text` with every occurrence of `secret` masked, ignoring ASCII case: a target may echo it recased.
+fn mask_any_case(text: String, secret: &str) -> String {
+    // ASCII lowercasing keeps every byte position, so matches in the copy are cut from the original.
+    let (low, needle) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut end = 0;
+    for (at, found) in low.match_indices(&needle) {
+        out.push_str(&text[end..at]);
+        out.push_str(MASK);
+        end = at + found.len();
+    }
+    if end == 0 {
+        return text;
+    }
+    out.push_str(&text[end..]);
+    out
 }
 
 fn finish(
@@ -383,6 +397,11 @@ fn finish(
         issues.sort();
         issues.dedup();
     }
+    // The first word is ours and decides the gate: a declared value found inside it must not mask it.
+    let word = ["VULNERABLE", "OK"]
+        .into_iter()
+        .find(|w| evidence.starts_with(w));
+    let (marker, detail) = evidence.split_at(word.map_or(0, str::len));
     Finding {
         id: format!("{}#1", t.id),
         test_id: t.id.clone(),
@@ -392,7 +411,7 @@ fn finish(
         status,
         request: scrub(&log.request, secrets),
         response: scrub(&log.response, secrets),
-        evidence: scrub(&evidence, secrets),
+        evidence: format!("{marker}{}", scrub(detail, secrets)),
         fix: t.fix.clone(),
         limits: t.limits.clone(),
         manual_check: t.manual_check.clone(),
@@ -436,6 +455,8 @@ struct Log {
     issues: Vec<String>,
     /// What the check could not judge (`Finding.partial`).
     partial: Option<Status>,
+    /// The error status of the page the check judges, if it answered one (see `dispatch`).
+    error_page: Option<u16>,
     /// Random values the check sent; `finish` writes them as `PROBE_SHOWN` in the evidence.
     probes: Vec<String>,
     /// The check is in `CREDENTIAL_CHECKS`: its requests may carry `[target.credential]`.
@@ -453,6 +474,19 @@ struct Resp {
 }
 
 impl Log {
+    /// A 403 to a request that carried the credential may be the credential, not only a wall.
+    fn credential_hint(&self, status: u16) -> &'static str {
+        if self.authenticated && status == 403 {
+            ". The [target.credential] that was sent may also be rejected or expired"
+        } else {
+            ""
+        }
+    }
+
+    fn judged_page(&mut self, status: u16) {
+        self.error_page = (status >= 400).then_some(status);
+    }
+
     fn issue(&mut self, key: impl Into<String>) {
         self.issues.push(key.into());
     }
@@ -643,10 +677,17 @@ fn csp_any_source<'a>(values: &[&'a str]) -> Option<&'a str> {
         return None;
     }
     values.iter().copied().find(|v| {
-        ["*", "http:", "https:", "data:"]
-            .iter()
-            .any(|any| v.eq_ignore_ascii_case(any))
+        csp_any_host(v)
+            || ["http:", "https:", "data:"]
+                .iter()
+                .any(|any| v.eq_ignore_ascii_case(any))
     })
+}
+
+/// Whether the host of a source is `*`, whatever scheme, port or path it spells (`https://*:443`).
+fn csp_any_host(source: &str) -> bool {
+    let rest = source.split_once("://").map_or(source, |(_, rest)| rest);
+    rest.split([':', '/']).next() == Some("*")
 }
 
 /// Does this directive allow `kind`? A valid nonce/hash overrides `'unsafe-inline'` (CSP3), also in
@@ -676,7 +717,7 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// Sends a request, records it redacted and stops on 429, 502, 503 or 504. The response body never enters the
+    /// Sends a request, records it redacted and stops on 429, 502, 503, 504 or 520 to 530. The response body never enters the
     /// `Finding`: it can hold personal data or secrets; checks read it in memory from the returned `Resp`.
     fn exec(
         &self,
@@ -767,7 +808,8 @@ impl<'a> Ctx<'a> {
             ));
         }
         // A gateway error page is not the app: judging it would report its findings as fixed.
-        if matches!(resp.status, 502..=504) {
+        // 520 to 530 are Cloudflare's own pages for an origin it could not reach.
+        if matches!(resp.status, 502..=504 | 520..=530) {
             return Err(Stop::Degraded(format!(
                 "the target answered {}",
                 resp.status
@@ -791,52 +833,77 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `r`, the answer to `path`, redirects to the same path plus `/`.
-    fn adds_slash(&self, path: &str, r: &Resp) -> bool {
-        let (Ok(sent), Some(location), true) = (
-            self.target.request_path(path),
-            r.header("location"),
-            r.is_redirect(),
-        ) else {
-            return false;
-        };
-        Url::parse(&format!("{}{sent}", self.origin)).is_ok_and(|from| {
-            from.join(location).is_ok_and(|to| {
-                to.origin() == from.origin() && to.path() == format!("{}/", from.path())
-            })
-        })
+    /// The path sent for `path` and the one `r`, its answer, redirects to on the same origin.
+    fn local_redirect(&self, path: &str, r: &Resp) -> Option<(String, String)> {
+        let sent = self.target.request_path(path).ok()?;
+        let location = r.header("location").filter(|_| r.is_redirect())?;
+        let from = Url::parse(&format!("{}{sent}", self.origin)).ok()?;
+        let to = from.join(location).ok()?;
+        (to.origin() == from.origin()).then(|| (from.path().to_string(), to.path().to_string()))
     }
 
-    /// A 401 or a 500 that a second, unrelated page answers too is the whole site's answer (an access wall, a
-    /// broken deploy): the check cannot see the app. `path` is the one that answered `status`.
+    /// An error status that a second, unrelated page answers too is the whole site's answer (an access wall, a
+    /// broken or missing deploy): the check cannot see the app. `path` is the one that answered `status`. The second
+    /// page is `/`, or the target's own path of the headers check, for an app with no page there; its status is returned
+    /// when it was asked.
     fn site_wide(
         &self,
         log: &mut Log,
         path: &str,
         status: u16,
         headers: Vec<(String, String)>,
-    ) -> Result<(), Stop> {
-        if !matches!(status, 401 | 500) {
-            return Ok(());
+    ) -> Result<Option<u16>, Stop> {
+        if status < 400 {
+            return Ok(None);
         }
         if !config::method_allowed(self.target, "GET") {
             return Err(Stop::NotRun(format!(
                 "{path} answered {status} and GET is not in allowed_methods, so whether the whole site does cannot be told: allow it"
             )));
         }
-        let random = nonce();
-        let other = if path == "/" {
+        let home = self
+            .target
+            .paths
+            .get("headers-security-basic")
+            .map_or("/", String::as_str);
+        let other = if path == home {
+            let random = nonce();
             log.probes.push(random.clone());
             format!("/sentihelx-{random}")
         } else {
-            "/".to_string()
+            home.to_string()
         };
-        if self.exec(log, "GET", &other, headers)?.status == status {
+        let second = self.exec(log, "GET", &other, headers)?.status;
+        if second == status {
+            if matches!(status, 404 | 410) {
+                return Err(Stop::NotRun(format!(
+                    "the whole site answers {status}: no page probed exists, so it may be down or not deployed. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers"
+                )));
+            }
             return Err(Stop::NotRun(format!(
-                "the whole site answers {status}, so the check cannot see the app: scan an environment without the access wall or the error"
+                "the whole site answers {status}, so the check cannot see the app: scan an environment without the access wall or the error{}",
+                log.credential_hint(status)
             )));
         }
-        Ok(())
+        Ok((path != home).then_some(second))
+    }
+
+    /// `site_wide` for a check about to say `OK`: a home page that answers another error does not show the app
+    /// either (nginx with no files: 403 at `/`, 404 elsewhere; a firewall that starts to block halfway).
+    fn app_seen(
+        &self,
+        log: &mut Log,
+        path: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+    ) -> Result<(), Stop> {
+        match self.site_wide(log, path, status, headers)? {
+            Some(second) if second >= 400 => Err(Stop::NotRun(format!(
+                "{path} answered {status} and the home page {second}, so no page of the app was seen: it may be down, not deployed or blocking the scan. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers{}",
+                log.credential_hint(second)
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// The header `[target.credential]` travels in, for a check in `CREDENTIAL_CHECKS`. A header of the same
@@ -855,7 +922,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn dispatch(&self, t: &TestDef, now: &str, log: &mut Log) -> Result<String, Stop> {
-        match t.check.as_str() {
+        let verdict = match t.check.as_str() {
             "csp_script_unsafe_inline" => self.csp(t, log, true),
             "csp_style_unsafe_inline" => self.csp(t, log, false),
             "cors_matrix" => self.cors(t, log),
@@ -869,6 +936,22 @@ impl<'a> Ctx<'a> {
             "methods_trace_enabled" => self.methods_trace_enabled(t, log),
             "open_redirect_param" => self.open_redirect_param(t, log),
             _ => Err(Stop::NotRun("unknown check".into())),
+        }?;
+        // Set by the checks that judge the page itself: on an error page only a finding says something about the
+        // app, and the problems it lacks were not seen to be fixed.
+        let Some(status) = log.error_page else {
+            return Ok(verdict);
+        };
+        let why = format!(
+            "the path answered {status}, and an error page does not tell that the app is fine: point [target.paths] {} at a page of the app{}",
+            t.id,
+            log.credential_hint(status)
+        );
+        if is_vulnerable(&verdict) {
+            log.partial(Status::NotRun(why));
+            Ok(verdict)
+        } else {
+            Err(Stop::NotRun(why))
         }
     }
 
@@ -881,7 +964,10 @@ impl<'a> Ctx<'a> {
         if r.is_redirect() {
             return Err(redirect_not_run(path, r.status));
         }
-        self.site_wide(log, path, r.status, vec![])?;
+        log.judged_page(r.status);
+        if !matches!(r.status, 404 | 410) {
+            self.site_wide(log, path, r.status, vec![])?;
+        }
         let policies: Vec<&str> = r
             .headers_named("content-security-policy")
             .flat_map(|v| v.split(','))
@@ -1029,9 +1115,7 @@ impl<'a> Ctx<'a> {
         let mut suffix_method = t.method.as_str();
         // What a later failure left unasked. A failure before any finding stops the check.
         let mut unanswered: Vec<String> = Vec::new();
-        let own = ask(log, &t.method, &self.origin)?;
-        let mut preflight_cors = own.header("access-control-allow-origin").is_some();
-        let mut last = own;
+        let mut last = ask(log, &t.method, &self.origin)?;
         for &(key, origin) in &foreign {
             last = match ask(log, &t.method, origin) {
                 Ok(r) => r,
@@ -1042,7 +1126,6 @@ impl<'a> Ctx<'a> {
                 }
                 Err(stop) => return Err(stop),
             };
-            preflight_cors |= last.header("access-control-allow-origin").is_some();
             if reflects_with_credentials(&last, origin) {
                 found.push((key, origin));
             }
@@ -1052,18 +1135,24 @@ impl<'a> Ctx<'a> {
                 return Err(off_origin_not_run(path, last.status));
             }
             // With an Origin, like every request of this check, so no other header takes its name.
-            let origin = vec![("Origin".into(), self.origin.clone())];
-            self.site_wide(log, path, last.status, origin)?;
+            if matches!(last.status, 401 | 500) {
+                let origin = vec![("Origin".into(), self.origin.clone())];
+                self.site_wide(log, path, last.status, origin)?;
+            }
         }
-        // Some servers answer CORS only on the request itself (nginx `add_header`, Express routes).
-        if found.is_empty() && !preflight_cors {
+        // A server can answer the preflight from one rule and the request itself from another (nginx `add_header`,
+        // Express routes, a gateway with a fixed OPTIONS answer): only the GET tells what the response reflects.
+        if found.is_empty() {
             if !config::method_allowed(self.target, "GET") {
                 return Err(Stop::NotRun(
-                    "no preflight answered with CORS headers and GET is not in allowed_methods: allow it so the response itself can be read".into(),
+                    "no preflight reflected a foreign origin and GET is not in allowed_methods: allow it so the response itself can be read".into(),
                 ));
             }
             suffix_method = "GET";
             let mut route_exists = false;
+            // The status of a GET that was an error and still carried CORS headers.
+            let mut error = None;
+            let has_cors = |r: &Resp| r.header("access-control-allow-origin").is_some();
             for &(key, origin) in &foreign {
                 let r = match ask(log, "GET", origin) {
                     Ok(r) => r,
@@ -1079,16 +1168,28 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 // Either there is no such route, or it refuses foreign origins: the own origin tells.
-                if found.is_empty() && !r.is_2xx() && !route_exists {
-                    let own = ask(log, "GET", &self.origin)?;
-                    if !own.is_2xx() {
-                        return Err(Stop::NotRun(format!(
-                            "no preflight answered with CORS headers and GET {path} answered {}: point [target.paths] cors-reflected-credentials at an existing API route",
-                            own.status
-                        )));
+                if found.is_empty() && !r.is_2xx() {
+                    if has_cors(&r) {
+                        error = Some(r.status);
+                    } else if !route_exists {
+                        let own = ask(log, "GET", &self.origin)?;
+                        if !own.is_2xx() {
+                            if !has_cors(&own) {
+                                return Err(Stop::NotRun(format!(
+                                    "no preflight reflected a foreign origin and GET {path} answered {}: point [target.paths] cors-reflected-credentials at an existing API route",
+                                    own.status
+                                )));
+                            }
+                            error = Some(own.status);
+                        }
                     }
                 }
                 route_exists = true;
+            }
+            // A wall can add CORS headers to its own error: the route answers only if the rest of the site differs.
+            if let Some(status) = error.filter(|status| found.is_empty() && *status >= 400) {
+                let origin = vec![("Origin".into(), self.origin.clone())];
+                self.app_seen(log, path, status, origin)?;
             }
         } else if !found.is_empty()
             && unanswered.is_empty()
@@ -1196,11 +1297,23 @@ impl<'a> Ctx<'a> {
         if self.leaves_origin(&protected) {
             return Err(off_origin_not_run(path_of(t)?, protected.status));
         }
-        if self.adds_slash(path_of(t)?, &protected) {
-            return Err(Stop::NotRun(format!(
-                "{0} redirects to {0}/, where the page is: set [target.paths] auth-bypass-admin = \"{0}/\"",
-                path_of(t)?
-            )));
+        if let Some((from, to)) = self.local_redirect(path_of(t)?, &protected) {
+            if to == format!("{from}/") {
+                return Err(Stop::NotRun(format!(
+                    "{0} redirects to {0}/, where the page is: set [target.paths] auth-bypass-admin = \"{0}/\"",
+                    path_of(t)?
+                )));
+            }
+            // Only what is below the protected path: the prefix may be named `/auth` itself.
+            let below = to
+                .strip_prefix(from.trim_end_matches('/'))
+                .filter(|rest| rest.starts_with('/') && rest.len() > 1);
+            if below.is_some_and(|rest| !rest.split('/').any(is_sign_in_segment)) {
+                return Err(Stop::NotRun(format!(
+                    "{} redirects to a page below it, which may be the protected page itself: point [target.paths] auth-bypass-admin at the page it lands on",
+                    path_of(t)?
+                )));
+            }
         }
         let baseline = self.exec(
             log,
@@ -1209,7 +1322,13 @@ impl<'a> Ctx<'a> {
             vec![],
         )?;
         if protected.status == baseline.status {
-            self.site_wide(log, path_of(t)?, protected.status, vec![])?;
+            self.app_seen(log, path_of(t)?, protected.status, vec![])?;
+        }
+        if protected.status >= 500 {
+            return Err(Stop::NotRun(format!(
+                "the protected path answers {}, which neither refuses nor serves it: check the server log",
+                protected.status
+            )));
         }
         if protected.is_2xx() && protected.body.trim().is_empty() {
             return Err(Stop::NotRun(format!(
@@ -1341,6 +1460,7 @@ impl<'a> Ctx<'a> {
     /// Only names and flags of each `Set-Cookie`: the value never leaves this function.
     fn cookie_flags(&self, t: &TestDef, now: &str, log: &mut Log) -> Result<String, Stop> {
         let r = self.exec(log, &t.method, path_of(t)?, vec![])?;
+        log.judged_page(r.status);
         let lines = live_cookies(&r, now);
         // Cookies that an error page does set are facts; their absence says nothing about the app.
         if lines.is_empty() {
@@ -1372,6 +1492,7 @@ impl<'a> Ctx<'a> {
     /// Only names and flags of each `Set-Cookie`, like `cookie_flags`. Its own request, as every check does.
     fn cookie_samesite(&self, t: &TestDef, now: &str, log: &mut Log) -> Result<String, Stop> {
         let r = self.exec(log, &t.method, path_of(t)?, vec![])?;
+        log.judged_page(r.status);
         let lines = live_cookies(&r, now);
         if lines.is_empty() {
             return Err(Stop::NotRun("no cookies set".into()));
@@ -1393,7 +1514,10 @@ impl<'a> Ctx<'a> {
         // The browser renders no page from a redirect, so nosniff, Referrer-Policy and framing apply to the
         // page it lands on; HSTS and a version banner apply to any response.
         let redirect = r.is_redirect();
-        self.site_wide(log, path, r.status, vec![])?;
+        log.judged_page(r.status);
+        if !matches!(r.status, 404 | 410) {
+            self.site_wide(log, path, r.status, vec![])?;
+        }
         let mut missing = Vec::new();
         if !redirect {
             if !r.headers_named("x-content-type-options").any(|v| {
@@ -1633,6 +1757,8 @@ impl<'a> Ctx<'a> {
         let mut found = Vec::new();
         // Probes without an answer: a server that hangs on one path still has the others to be asked.
         let mut unanswered = Vec::new();
+        // Those of `unanswered` that did answer, with something that cannot be judged.
+        let mut unjudged = 0;
         let mut timed_out = false;
         let started = Instant::now();
         for (rel, default_marker) in [
@@ -1644,7 +1770,7 @@ impl<'a> Ctx<'a> {
             ("/actuator/env", "\"propertySources\""),
             ("/openapi.json", "\"openapi\""),
             ("/swagger.json", "\"swagger\""),
-            ("/api-docs", "\"openapi\" o \"swagger\""),
+            ("/api-docs", "\"openapi\" or \"swagger\""),
             ("/metrics", "# HELP"),
             ("/server-status", "Apache Server Status"),
         ] {
@@ -1689,6 +1815,25 @@ impl<'a> Ctx<'a> {
                 log.partial(Status::TimedOut("reading the body timed out".into()));
                 unanswered.push(format!("{rel} (reading the body timed out)"));
             }
+            if r.is_2xx() && distinct {
+                let encoded = r
+                    .headers_named("content-encoding")
+                    .flat_map(|v| v.split(','))
+                    .any(|v| !v.trim().eq_ignore_ascii_case("identity"));
+                let why = if !marked && encoded {
+                    Some("the body came encoded and cannot be read")
+                } else if marked && baseline.is_2xx() && has_marker(rel, &baseline.body) {
+                    Some("a random path shows the same marker")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    log.partial(Status::NotRun(why.into()));
+                    unanswered.push(format!("{rel} ({why})"));
+                    unjudged += 1;
+                    continue;
+                }
+            }
             if r.is_2xx() && distinct && marked {
                 let marker = if rel == GIT_HEAD && !r.body.trim_start().starts_with("ref: ") {
                     if r.body.trim().len() == 64 {
@@ -1711,6 +1856,8 @@ impl<'a> Ctx<'a> {
             let why = format!("incomplete probes: {}", unanswered.join(", "));
             return Err(if timed_out {
                 Stop::TimedOut(why)
+            } else if unjudged == unanswered.len() {
+                Stop::NotRun(why)
             } else {
                 Stop::Degraded(why)
             });
@@ -1720,7 +1867,7 @@ impl<'a> Ctx<'a> {
             if self.leaves_origin(&baseline) {
                 return Err(off_origin_not_run(&format!("{base}/"), baseline.status));
             }
-            self.site_wide(log, &asked, baseline.status, vec![])?;
+            self.app_seen(log, &asked, baseline.status, vec![])?;
         }
         Ok(if found.is_empty() {
             format!(
@@ -1735,6 +1882,21 @@ impl<'a> Ctx<'a> {
             verdict
         })
     }
+}
+
+/// Whether a path segment names a way in (`login.php`, `sign_in`, `sso`): a redirect there is not the protected
+/// page. Whole segments, so that `lessons` or `authors` are not one.
+fn is_sign_in_segment(segment: &str) -> bool {
+    let name = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .replace(['-', '_'], "")
+        .to_ascii_lowercase();
+    ["login", "logon", "signin"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        || ["auth", "oauth", "oauth2", "session", "sessions", "sso"].contains(&name.as_str())
 }
 
 /// The highest parent domain of `host` whose subdomains are all reflected with credentials (`reflects`), with the
@@ -1771,7 +1933,7 @@ fn reflects_with_credentials(r: &Resp, origin: &str) -> bool {
 }
 
 /// Effective anti-framing. If any CSP carries `frame-ancestors`, the CSP decides (HTML then ignores
-/// `X-Frame-Options`): it protects if any policy has it without `*`, `http:` or `https:`.
+/// `X-Frame-Options`): it protects if any policy has it without a `*` host, `http:` or `https:`.
 /// Otherwise `X-Frame-Options` decides: one token (`deny`/`sameorigin`) protects; with several, the HTML
 /// conflict rule protects if there is `deny`, `sameorigin` or `allowall`.
 fn framing_protected(r: &Resp) -> bool {
@@ -1784,7 +1946,7 @@ fn framing_protected(r: &Resp) -> bool {
         return ancestors.iter().any(|v| {
             !v.iter().any(|s| {
                 let s = s.to_ascii_lowercase();
-                s == "*" || s == "http:" || s == "https:"
+                csp_any_host(&s) || s == "http:" || s == "https:"
             })
         });
     }
@@ -3018,16 +3180,18 @@ mod tests {
 
     #[test]
     fn runner_base_path_keeps_every_request_of_the_full_catalog_below_the_prefix() {
-        let (fx, seen) = recording(&[]);
+        // A live home page: a site that answers 404 to all of it is not what this test is about.
+        let (fx, seen) = recording(&["/app/"]);
         let t = based_target(&fx, "/app", Some(auth(None)));
         let cat = load_catalog(crate::config::DEFAULT_CATALOG).unwrap();
         let findings = run(&cat, &t, fx.addr, NOW, &mut |_| {});
         let seen = seen.lock().unwrap();
         // 1 + 1 csp, 3 preflights (an IP has no lookalikes) + 2 GETs of cors, 2 auth-bypass, 1 idor, 1 cookies, 1 samesite, 1 headers, 1 baseline + 11 probes of
         // exposed-files, 1 allow-dangerous, 1 open-redirect (its first answer is a 404, which stops it); TRACE is not
-        // in the allowed methods and sends nothing.
-        assert_eq!(seen.len(), 27, "{seen:?}");
-        assert_eq!(fx.hits(), 27);
+        // in the allowed methods and sends nothing. Plus one `/` each for auth-bypass and exposed-files, whose 404
+        // makes them ask whether the whole site answers that.
+        assert_eq!(seen.len(), 29, "{seen:?}");
+        assert_eq!(fx.hits(), 29);
         assert!(seen.iter().all(|p| p.starts_with("/app/")), "{seen:?}");
         // Only the path: the open-redirect probe carries `https://` in its query on purpose.
         assert!(
@@ -3053,7 +3217,7 @@ mod tests {
                 ),
                 "open-redirect-param" => Some("/login answered 404: there is no such route"),
                 "cors-reflected-credentials" => Some(
-                    "no preflight answered with CORS headers and GET /api/* answered 404: point [target.paths] cors-reflected-credentials at an existing API route",
+                    "no preflight reflected a foreign origin and GET /api/* answered 404: point [target.paths] cors-reflected-credentials at an existing API route",
                 ),
                 _ => None,
             };
@@ -5255,12 +5419,14 @@ mod tests {
         // Negatives: 38 hex or non-hexadecimal text are not considered a commit hash
         let fx_neg = spawn(|r| match r.path.as_str() {
             "/.git/HEAD" => reply(200, &[], "0123456789abcdef0123456789abcdef012345\n"), // 38 hex
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "nothing"),
         });
         assert!(exposed(&fx_neg).evidence.starts_with("OK"));
 
         let fx_not_hex = spawn(|r| match r.path.as_str() {
             "/.git/HEAD" => reply(200, &[], "0123456789abcdef0123456789abcdef0123456Z\n"), // 40 chars but with 'Z'
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "nothing"),
         });
         assert!(exposed(&fx_not_hex).evidence.starts_with("OK"));
@@ -5274,14 +5440,16 @@ mod tests {
         // 2xx different from the baseline but without a marker
         let html = spawn(|r| match r.path.as_str() {
             "/.env" | "/.git/HEAD" => reply(200, &[], "<html>forbidden</html>"),
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "x"),
         });
         assert!(exposed(&html).evidence.starts_with("OK"));
-        // redirect and 403
+        // redirect, and a 403 on the whole site: a wall, not a clean bill
         let redir = spawn(|_| reply(302, &[("Location", "/login")], ""));
         assert!(exposed(&redir).evidence.starts_with("OK"));
-        let ok403 = spawn(|_| reply(403, &[], "no"));
-        assert!(exposed(&ok403).evidence.starts_with("OK"));
+        let wall = spawn(|_| reply(403, &[], "no"));
+        let status = exposed(&wall).status;
+        assert!(matches!(status, Status::NotRun(_)), "{status:?}");
     }
 
     #[test]
@@ -5353,12 +5521,14 @@ mod tests {
         // 200 different from the baseline but without a signature (HTML error page)
         let html = spawn(|r| match r.path.as_str() {
             "/.DS_Store" | "/backup.zip" => reply(200, &[], "<html>unavailable</html>"),
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "x"),
         });
         assert!(exposed(&html).evidence.starts_with("OK"));
         // signature present but 403
         let forbidden = spawn(|r| match r.path.as_str() {
             "/.DS_Store" | "/backup.zip" => reply(403, &[], ZIP),
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "x"),
         });
         assert!(exposed(&forbidden).evidence.starts_with("OK"));
@@ -5440,6 +5610,7 @@ http_requests_total{user=\"u-secret\"} 7
                 r#"{"status":"ok","note":"propertySources openapi"}"#,
             ),
             "/metrics" | "/server-status" => reply(200, &[], "<html>panel</html>"),
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "x"),
         });
         assert!(
@@ -5450,6 +5621,7 @@ http_requests_total{user=\"u-secret\"} 7
         // marker present but 403
         let forbidden = spawn(|r| match r.path.as_str() {
             "/actuator/env" | "/openapi.json" | "/metrics" => reply(403, &[], OPENAPI_JSON),
+            "/" => reply(200, &[], "home"),
             _ => reply(404, &[], "x"),
         });
         assert!(exposed(&forbidden).evidence.starts_with("OK"));
@@ -5570,12 +5742,8 @@ http_requests_total{user=\"u-secret\"} 7
         ] {
             assert_eq!(scrubbed(&t, reflected), "q=[REDACTED]", "{reflected}");
         }
-        // The letters of the secret keep their case: a lowercased token is not the secret.
-        assert_eq!(
-            scrubbed(&t, "q=tok%2fabcdef%3dxyz%201"),
-            "q=tok%2fabcdef%3dxyz%201"
-        );
-        assert_eq!(lower_escapes("a%2Fb%3D%C3%B1"), "a%2fb%3d%c3%b1");
+        // A target may recase what it echoes, so the letters do not have to match either.
+        assert_eq!(scrubbed(&t, "q=tok%2fabcdef%3dxyz%201"), "q=[REDACTED]");
     }
 
     #[test]
@@ -5587,8 +5755,8 @@ http_requests_total{user=\"u-secret\"} 7
         assert_eq!(
             secrets(&t),
             vec![
+                "session%253Dabc123XYZ".to_owned(),
                 "session%3Dabc123XYZ".to_owned(),
-                "session%3dabc123XYZ".to_owned(),
                 "session=abc123XYZ".to_owned(),
                 "abc123XYZ".to_owned(),
             ]
@@ -6927,6 +7095,67 @@ path_template = \"/r/{id}\"",
         }
 
         #[test]
+        fn no_ok_when_the_home_page_is_an_error_too_even_a_different_one() {
+            for (home, rest) in [(403, 404), (401, 403), (500, 404)] {
+                let fx = spawn(move |r| reply(if r.path == "/" { home } else { rest }, &[], "x"));
+                let findings = scan(&fx, &target_with(&fx, None));
+                for id in ["auth-bypass-admin", "exposed-files"] {
+                    let f = by_id(&findings, id);
+                    assert!(
+                        matches!(f.status, Status::NotRun(_)),
+                        "{home}/{rest} {id}: {}",
+                        f.evidence
+                    );
+                }
+            }
+            // A page of the app that answers settles it: an API with nothing at `/`.
+            let fx = spawn(|r| match r.path.as_str() {
+                "/v1" => reply(200, &[], "[]"),
+                "/" => reply(403, &[], "x"),
+                _ => reply(404, &[], "x"),
+            });
+            let mut t = target_with(&fx, None);
+            t.paths
+                .insert("headers-security-basic".into(), "/v1".into());
+            let findings = scan(&fx, &t);
+            for id in ["auth-bypass-admin", "exposed-files"] {
+                let f = by_id(&findings, id);
+                assert!(f.evidence.starts_with("OK"), "{id}: {}", f.evidence);
+            }
+        }
+
+        #[test]
+        fn a_block_that_starts_at_the_first_probe_is_not_ok_for_exposed_files() {
+            let banned = std::sync::atomic::AtomicBool::new(false);
+            let fx = spawn(move |r| {
+                use std::sync::atomic::Ordering::SeqCst;
+                if r.path.starts_with("/.git") {
+                    banned.store(true, SeqCst);
+                }
+                if banned.load(SeqCst) {
+                    return reply(403, &[], "blocked");
+                }
+                reply(if r.path == "/" { 200 } else { 404 }, &[], "x")
+            });
+            let findings = scan(&fx, &target_with(&fx, None));
+            let f = by_id(&findings, "exposed-files");
+            assert!(matches!(f.status, Status::NotRun(_)), "{}", f.evidence);
+        }
+
+        #[test]
+        fn a_value_that_is_part_of_the_verdict_word_does_not_hide_the_verdict() {
+            let fx = spawn(|_| reply(200, &[], "home"));
+            let t = target_with(
+                &fx,
+                Some(credential(CredentialType::Bearer, None, "vulnerable")),
+            );
+            let findings = scan(&fx, &t);
+            let f = by_id(&findings, "headers-csp-script-unsafe");
+            assert!(is_vulnerable(&f.evidence), "{}", f.evidence);
+            assert!(!f.issues.is_empty());
+        }
+
+        #[test]
         fn the_value_is_masked_when_the_target_echoes_it_with_lowercase_percent_escapes() {
             // `%2b%2f%3d`: only the hex digits of each escape are lowercase, the token's own letters keep their case.
             let raw = "Basic dXNlcjpwYS5zcw+/==";
@@ -6972,21 +7201,50 @@ path_template = \"/r/{id}\"",
                 assert!(matches!(status, Status::NotRun(_)), "{id}: {status:?}");
             }
 
+            // Not a rejected credential: a 403 on every page is a wall in front of the app.
             let fx = spawn(|_| reply(403, &[], "forbidden"));
             let findings = scan(&fx, &target_with(&fx, Some(bearer())));
-            for id in CREDENTIAL_TESTS {
-                if id == "cookies-samesite" {
-                    // A 403 is not a 401, and it carries no cookie to read.
-                    assert_eq!(
-                        by_id(&findings, id).status,
-                        Status::NotRun("no cookies set".into())
-                    );
-                } else if id == "cors-reflected-credentials" {
-                    let status = &by_id(&findings, id).status;
-                    assert!(matches!(status, Status::NotRun(_)), "{status:?}");
+            for id in [
+                "headers-csp-script-unsafe",
+                "headers-csp-style-unsafe",
+                "cookies-flags",
+                "headers-security-basic",
+            ] {
+                let status = &by_id(&findings, id).status;
+                assert!(
+                    matches!(status, Status::NotRun(why)
+                        if why.contains("whole site") && why.contains("[target.credential]")),
+                    "{id}: {status:?}"
+                );
+            }
+            // A 403 carries no cookie to read, and cors asks about the whole site on 401 and 500 only.
+            assert_eq!(
+                by_id(&findings, "cookies-samesite").status,
+                Status::NotRun("no cookies set".into())
+            );
+            let cors = &by_id(&findings, "cors-reflected-credentials").status;
+            assert!(matches!(cors, Status::NotRun(_)), "{cors:?}");
+
+            // A 403 on one page of a live site: what that page shows is still a finding.
+            let fx = spawn(|r| {
+                if r.path == "/" {
+                    let csp = "default-src * 'unsafe-inline'";
+                    reply(403, &[("Content-Security-Policy", csp)], "forbidden")
                 } else {
-                    assert_eq!(by_id(&findings, id).status, Status::Ran, "{id}");
+                    reply(200, &[], "other")
                 }
+            });
+            let findings = scan(&fx, &target_with(&fx, Some(bearer())));
+            for id in [
+                "headers-csp-script-unsafe",
+                "headers-csp-style-unsafe",
+                "headers-security-basic",
+            ] {
+                let f = by_id(&findings, id);
+                assert_eq!(f.status, Status::Ran, "{id}");
+                assert!(f.authenticated, "{id}");
+                assert!(f.evidence.starts_with("VULNERABLE"), "{id}: {}", f.evidence);
+                assert!(matches!(f.partial, Some(Status::NotRun(_))), "{id}");
             }
         }
 
@@ -7502,6 +7760,393 @@ path_template = \"/r/{id}\"",
         assert!(f.evidence.starts_with("VULNERABLE"), "{:?}", f.status);
     }
 
+    /// Anything under `status` except the paths in `up`, which answer 200.
+    fn walled(status: u16, up: &'static [&'static str]) -> Fixture {
+        spawn(move |r| {
+            if up.contains(&r.path.as_str()) {
+                reply(200, &[], "home")
+            } else {
+                reply(status, &[], "wall")
+            }
+        })
+    }
+
+    fn not_run_why(f: &Finding) -> &str {
+        match &f.status {
+            Status::NotRun(why) => why,
+            other => panic!("{other:?}: {}", f.evidence),
+        }
+    }
+
+    #[test]
+    fn runner_a_cloudflare_origin_error_is_degraded() {
+        for status in [520, 521, 530] {
+            let fx = walled(status, &[]);
+            let f = run_one("security_headers", "GET", "path = \"/\"", &fx, None);
+            assert!(
+                matches!(f.status, Status::Degraded(_)),
+                "{status}: {:?} {}",
+                f.status,
+                f.evidence
+            );
+        }
+    }
+
+    #[test]
+    fn runner_any_error_on_the_whole_site_is_not_run() {
+        for status in [400, 403, 404, 410, 501] {
+            let fx = walled(status, &[]);
+            for (check, method, path) in SITE_CHECKS {
+                let gone = matches!(status, 404 | 410);
+                // A missing page keeps its header findings: covered by the error page rule.
+                if gone
+                    && !matches!(
+                        check,
+                        "cookie_flags" | "auth_bypass_baseline" | "exposed_files"
+                    )
+                {
+                    continue;
+                }
+                let f = run_one(check, method, path, &fx, None);
+                let why = not_run_why(&f);
+                assert!(why.contains("whole site"), "{check} {status}: {why}");
+                assert_eq!(
+                    why.contains("[target.paths] headers-security-basic"),
+                    gone,
+                    "{check} {status}: {why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn runner_the_second_page_is_the_headers_path_of_the_target() {
+        // An API with no page at `/`.
+        let fx = walled(404, &["/health"]);
+        let paths = [("headers-security-basic", "/health")];
+        let f = run_paths("exposed_files", "path = \"/\"", &fx, None, &paths);
+        assert_eq!(f.status, Status::Ran);
+        assert!(f.evidence.starts_with("OK"), "{}", f.evidence);
+        // When that path is the judged one, the second page is a random one, not itself.
+        let fx = spawn(|r| reply(if r.path == "/health" { 403 } else { 200 }, &[], "x"));
+        let f = run_paths("security_headers", "path = \"/health\"", &fx, None, &paths);
+        assert!(f.evidence.starts_with("VULNERABLE"), "{:?}", f.status);
+    }
+
+    #[test]
+    fn runner_an_error_page_gives_no_ok() {
+        // `/` answers an error with good headers and a safe cookie; the rest of the site is up.
+        let fx = spawn(|r| {
+            if r.path != "/" {
+                return reply(200, &[], "other");
+            }
+            reply(
+                404,
+                &[
+                    (
+                        "Content-Security-Policy",
+                        "default-src 'none'; frame-ancestors 'none'",
+                    ),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Referrer-Policy", "no-referrer"),
+                    ("Set-Cookie", "a=1; HttpOnly; SameSite=Lax"),
+                ],
+                "nf",
+            )
+        });
+        for check in [
+            "csp_script_unsafe_inline",
+            "csp_style_unsafe_inline",
+            "cookie_flags",
+            "cookie_samesite",
+            "security_headers",
+        ] {
+            let f = run_one(check, "GET", "path = \"/\"", &fx, None);
+            let why = not_run_why(&f);
+            assert!(why.contains("404"), "{check}: {why}");
+        }
+    }
+
+    #[test]
+    fn runner_a_finding_on_an_error_page_stands_and_is_partial() {
+        let fx = spawn(|r| {
+            if r.path == "/" {
+                reply(403, &[("Set-Cookie", "sid=1")], "no")
+            } else {
+                reply(200, &[], "other")
+            }
+        });
+        for check in ["cookie_flags", "security_headers"] {
+            let f = run_one(check, "GET", "path = \"/\"", &fx, None);
+            assert!(
+                f.evidence.starts_with("VULNERABLE"),
+                "{check}: {:?}",
+                f.status
+            );
+            assert!(
+                matches!(f.partial, Some(Status::NotRun(_))),
+                "{check}: {:?}",
+                f.partial
+            );
+        }
+    }
+
+    #[test]
+    fn runner_auth_bypass_on_a_server_error_is_not_run() {
+        let fx = spawn(|r| match r.path.as_str() {
+            "/admin" => reply(500, &[], "boom"),
+            "/" => reply(200, &[], "home"),
+            _ => reply(404, &[], "nf"),
+        });
+        let f = run_one(
+            "auth_bypass_baseline",
+            "GET",
+            "path = \"/admin\"",
+            &fx,
+            None,
+        );
+        assert!(not_run_why(&f).contains("500"));
+    }
+
+    #[test]
+    fn runner_missing_and_refused_pages_of_a_live_site_are_still_ok() {
+        for admin in [403, 404] {
+            let fx = spawn(move |r| match r.path.as_str() {
+                "/" => reply(200, &[], "home"),
+                "/admin" => reply(admin, &[], "no"),
+                _ => reply(404, &[], "nf"),
+            });
+            for (check, path) in [
+                ("auth_bypass_baseline", "path = \"/admin\""),
+                ("exposed_files", "path = \"/\""),
+            ] {
+                let f = run_one(check, "GET", path, &fx, None);
+                assert!(
+                    f.evidence.starts_with("OK"),
+                    "{check} {admin}: {:?}",
+                    f.status
+                );
+            }
+        }
+    }
+
+    fn cors(fx: &Fixture) -> Finding {
+        run_one("cors_matrix", "OPTIONS", "path = \"/api/*\"", fx, None)
+    }
+
+    const FIXED_ACAO: (&str, &str) = ("Access-Control-Allow-Origin", "https://app.example");
+
+    #[test]
+    fn runner_cors_a_fixed_preflight_does_not_hide_a_reflecting_get() {
+        for fixed in ["https://app.example", "*"] {
+            let fx = spawn(move |r| {
+                if r.method == "OPTIONS" {
+                    return reply(204, &[("Access-Control-Allow-Origin", fixed)], "");
+                }
+                let origin = r.h("origin").unwrap_or("").to_string();
+                reply(
+                    200,
+                    &[
+                        ("Access-Control-Allow-Origin", &origin),
+                        ("Access-Control-Allow-Credentials", "true"),
+                    ],
+                    "{}",
+                )
+            });
+            let f = cors(&fx);
+            assert!(
+                f.evidence.starts_with("VULNERABLE"),
+                "{fixed}: {:?} {}",
+                f.status,
+                f.evidence
+            );
+        }
+    }
+
+    #[test]
+    fn runner_cors_an_error_on_the_whole_site_is_never_ok() {
+        for status in [403, 404, 501] {
+            for headers in [&[][..], &[FIXED_ACAO][..]] {
+                let fx = spawn(move |_| reply(status, headers, "wall"));
+                let f = cors(&fx);
+                not_run_why(&f);
+            }
+        }
+    }
+
+    #[test]
+    fn runner_cors_a_404_with_cors_headers_on_a_live_site_is_an_answer() {
+        let fx = spawn(|r| {
+            if r.path == "/" {
+                reply(200, &[], "home")
+            } else {
+                reply(404, &[FIXED_ACAO], "nf")
+            }
+        });
+        let f = cors(&fx);
+        assert_eq!(f.status, Status::Ran);
+        assert!(f.evidence.starts_with("OK"), "{}", f.evidence);
+    }
+
+    #[test]
+    fn runner_cors_preflight_headers_do_not_replace_the_get_that_is_not_allowed() {
+        let fx = spawn(|_| reply(204, &[FIXED_ACAO], ""));
+        let mut t = target(format!("http://{}", fx.addr), None);
+        t.allowed_methods = vec!["OPTIONS".into()];
+        let cat = catalog("cors_matrix", "OPTIONS", "path = \"/api/*\"");
+        let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+        assert!(not_run_why(&f).contains("GET"));
+    }
+
+    #[test]
+    fn runner_csp_a_wildcard_host_with_a_scheme_or_port_is_any_source() {
+        for (value, open) in [
+            ("script-src https://*", true),
+            ("script-src http://*", true),
+            ("script-src *:*", true),
+            ("script-src *:443", true),
+            ("script-src https://*:443", true),
+            ("script-src https://*.example.com", false),
+        ] {
+            let f = csp_with(SCRIPT, Some(value));
+            assert_eq!(
+                f.evidence.starts_with("VULNERABLE"),
+                open,
+                "{value}: {}",
+                f.evidence
+            );
+        }
+        let fx = spawn(|_| {
+            reply(
+                200,
+                &[
+                    ("Content-Security-Policy", "frame-ancestors https://*"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Referrer-Policy", "no-referrer"),
+                ],
+                "ok",
+            )
+        });
+        let f = run_one("security_headers", "GET", "path = \"/\"", &fx, None);
+        assert!(f.evidence.contains("frame-ancestors"), "{}", f.evidence);
+    }
+
+    #[test]
+    fn runner_auth_bypass_redirect_below_the_protected_path_is_not_run() {
+        for (to, judged) in [
+            ("/admin/dashboard?tab=secret-tab", false),
+            ("/admin/login", true),
+            ("/admin/SignIn", true),
+            ("/administrator", true),
+        ] {
+            let fx = spawn(move |r| match r.path.as_str() {
+                "/" => reply(200, &[], "home"),
+                "/admin" => reply(302, &[("Location", to)], ""),
+                _ => reply(404, &[], "nf"),
+            });
+            let f = run_one(
+                "auth_bypass_baseline",
+                "GET",
+                "path = \"/admin\"",
+                &fx,
+                None,
+            );
+            if judged {
+                assert!(f.evidence.starts_with("OK"), "{to}: {:?}", f.status);
+            } else {
+                let why = not_run_why(&f);
+                assert!(why.contains("[target.paths]"), "{why}");
+                assert!(!why.contains("secret-tab"), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn runner_auth_bypass_reads_sign_in_pages_by_whole_segments_below_the_path() {
+        for (base, to, judged) in [
+            (None, "/admin/lessons", false),
+            (None, "/admin/authors", false),
+            (Some("/auth"), "/auth/admin/dashboard", false),
+            (Some("/session-app"), "/session-app/admin/dashboard", false),
+            (None, "/admin/login", true),
+            (None, "/admin/users/sign_in", true),
+            (None, "/admin/login.php", true),
+            (None, "/admin/session/new", true),
+        ] {
+            let fx = spawn(move |r| {
+                if r.path.ends_with("/admin") {
+                    reply(302, &[("Location", to)], "")
+                } else if r.path.trim_end_matches('/') == base.unwrap_or_default() {
+                    reply(200, &[], "home")
+                } else {
+                    reply(404, &[], "nf")
+                }
+            });
+            let mut t = target(format!("http://{}", fx.addr), None);
+            t.base_path = base.map(str::to_string);
+            let cat = catalog("auth_bypass_baseline", "GET", "path = \"/admin\"");
+            let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+            if judged {
+                assert!(f.evidence.starts_with("OK"), "{to}: {:?}", f.status);
+            } else {
+                assert!(not_run_why(&f).contains("[target.paths]"), "{to}");
+            }
+        }
+    }
+
+    fn gzipped_env(r: &Req) -> Option<Reply> {
+        match r.path.as_str() {
+            "/" => reply(200, &[], "home"),
+            "/.env" => reply(200, &[("Content-Encoding", "gzip")], "\u{1f}\u{8}zz"),
+            _ => reply(404, &[], "nf"),
+        }
+    }
+
+    #[test]
+    fn runner_exposed_files_that_cannot_be_judged_are_not_ok() {
+        let encoded = spawn(gzipped_env);
+        // Answers 200 to everything and repeats the path: `path=/.env` reads as a `KEY=` line.
+        let echo = spawn(|r| reply(200, &[], &format!("path={}", r.path)));
+        for fx in [encoded, echo] {
+            let f = exposed(&fx);
+            assert!(not_run_why(&f).contains("/.env"));
+        }
+        // With a finding elsewhere, the unjudged path is not called fixed.
+        let fx = spawn(|r| match r.path.as_str() {
+            "/.git/HEAD" => reply(200, &[], "ref: refs/heads/main\n"),
+            _ => gzipped_env(r),
+        });
+        let f = exposed(&fx);
+        assert!(f.evidence.starts_with("VULNERABLE"), "{}", f.evidence);
+        assert!(
+            matches!(f.partial, Some(Status::NotRun(_))),
+            "{:?}",
+            f.partial
+        );
+    }
+
+    #[test]
+    fn runner_declared_values_are_masked_in_any_case_double_encoded_or_as_html() {
+        let t = auth_of(
+            "Tok/abc&<\"Def'> 1",
+            (IdentityType::Bearer, "other-value-12345"),
+        );
+        for reflected in [
+            "TOK/ABC&<\"DEF'> 1",
+            "tok%252Fabc%2526%253C%2522Def%2527%253E%25201",
+            "tok%252fabc%2526%253c%2522def%2527%253e%2b1",
+            "Tok/abc&amp;&lt;&quot;Def&#39;&gt; 1",
+            "Tok/abc&amp;&lt;&quot;Def&#x27;&gt; 1",
+            "Tok/abc&amp;&lt;\"Def'&gt; 1",
+        ] {
+            assert_eq!(
+                scrubbed(&t, &format!("q={reflected};")),
+                "q=[REDACTED];",
+                "{reflected}"
+            );
+        }
+    }
+
     #[test]
     fn runner_a_redirect_to_another_origin_is_not_run() {
         let fx = spawn(|r| {
@@ -7582,7 +8227,9 @@ path_template = \"/r/{id}\"",
     #[test]
     fn runner_exposed_files_html_with_one_attribute_per_line_is_not_an_env_file() {
         let fx = spawn(|r| {
-            if r.path == "/.env" {
+            if r.path == "/" {
+                reply(200, &[], "home")
+            } else if r.path == "/.env" {
                 reply(200, &[], "\n<form\n  method=\"post\"\n>\n</form>")
             } else {
                 reply(404, &[], "nf")

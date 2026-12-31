@@ -4107,7 +4107,7 @@ fn scan_with_base_path_sends_every_request_below_the_prefix() {
     let o = env.scan(&env.url(), &["--yes"], &[]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     let lines = request_lines(&t);
-    assert_eq!(lines.len(), 26, "{lines:?}");
+    assert_eq!(lines.len(), 29, "{lines:?}");
     assert!(
         lines
             .iter()
@@ -5092,12 +5092,32 @@ fn the_batch_exit_is_5_if_any_target_is_incomplete_then_4_for_findings_then_0() 
 }
 
 #[test]
-fn an_error_of_the_run_stops_the_batch_keeps_the_reports_written_and_names_the_rest() {
+fn a_batch_with_a_report_destination_already_taken_sends_nothing() {
     let (a, b, c) = (clean_server(), clean_server(), clean_server());
     let env = batch_env(&[&a, &b, &c]);
-    // The report of the second target cannot be written: its name is taken by a directory.
-    let taken = json_report_of(&env, &b);
-    std::fs::create_dir(&taken).unwrap();
+    std::fs::create_dir(json_report_of(&env, &b)).unwrap();
+    let before = file_names(env.dir.path());
+    let o = env.scan_all_of(&[], &["--all", "--yes", "--format", "json"], &[]);
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert_eq!((hits(&a), hits(&b), hits(&c)), (0, 0, 0));
+    assert_eq!(file_names(env.dir.path()), before);
+}
+
+#[test]
+fn an_error_of_the_run_stops_the_batch_keeps_the_reports_written_and_names_the_rest() {
+    // The report of the second target cannot be written: its name is taken by a directory, which appears once that
+    // target is being scanned, after the check made before the first request.
+    let block: Arc<std::sync::OnceLock<PathBuf>> = Arc::default();
+    let at = block.clone();
+    let b = serve(move |_| {
+        if let Some(path) = at.get() {
+            let _ = std::fs::create_dir(path);
+        }
+        http("200 OK", "", "ok")
+    });
+    let (a, c) = (clean_server(), clean_server());
+    let env = batch_env(&[&a, &b, &c]);
+    block.set(json_report_of(&env, &b)).unwrap();
     let o = env.scan_all_of(&[], &["--all", "--yes", "--format", "json"], &[]);
     assert_eq!(code(&o), 1, "{}", err(&o));
     let e = err(&o);
@@ -5325,4 +5345,120 @@ fn a_closed_stderr_keeps_the_report_and_the_gate_exit_code() {
     drop(child.stderr.take());
     assert_eq!(child.wait().unwrap().code(), Some(4));
     assert!(env.report().exists());
+}
+
+#[test]
+fn fail_on_exits_5_when_no_check_at_the_threshold_ran() {
+    // A wall that sets a cookie: only the medium and low cookie checks reach a verdict.
+    let t = serve(|_| http("401 Unauthorized", "Set-Cookie: cdn=1\r\n", "sign in"));
+    let env = Env::new(t.port, false);
+    let o = env.scan(&env.url(), &["--yes", "--fail-on", "high"], &[]);
+    assert_eq!(code(&o), 5, "{}", err(&o));
+    let o = env.scan(&env.url(), &["--yes", "--fail-on", "medium"], &[]);
+    assert_eq!(code(&o), 4, "{}", err(&o));
+}
+
+#[test]
+fn a_report_over_a_file_the_command_reads_exits_1_before_any_request() {
+    let t = target_server();
+    let env = Env::new(t.port, false);
+    let path = |name: &str| env.dir.path().join(name);
+    let targets = std::fs::read_to_string(path("targets.toml")).unwrap();
+    std::fs::write(
+        path("targets.toml"),
+        format!("{targets}ca_file = \"ca.pem\"\n"),
+    )
+    .unwrap();
+    std::fs::write(path("ca.pem"), include_str!("fixtures/tls/ca.pem")).unwrap();
+    std::fs::write(path("sentihelx.toml"), "").unwrap();
+    std::fs::write(path("other.toml"), "").unwrap();
+    for (file, extra) in [
+        ("targets.toml", &[][..]),
+        ("catalog.toml", &[][..]),
+        ("ca.pem", &[][..]),
+        ("sentihelx.toml", &[][..]),
+        ("other.toml", &["--config", "other.toml"][..]),
+    ] {
+        let before = std::fs::read(path(file)).unwrap();
+        let mut args = vec!["--yes", "--report", file];
+        args.extend(extra);
+        let o = env.scan(&env.url(), &args, &[]);
+        assert_eq!(code(&o), 1, "{file}: {}", err(&o));
+        assert_eq!(std::fs::read(path(file)).unwrap(), before, "{file}");
+    }
+    assert_eq!(t.hits.load(Ordering::SeqCst), 0);
+}
+
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_report_that_cannot_be_written_exits_1_before_any_request() {
+    let t = target_server();
+    let env = Env::new(t.port, false);
+    std::fs::create_dir(env.dir.path().join("sentihelx-report.json")).unwrap();
+    let mut cases = vec![
+        vec!["--report", "no-such-dir/report.md"],
+        vec!["--report", "sentihelx-report.json"],
+        vec!["--format", "md,json"],
+    ];
+    if cfg!(windows) {
+        let locked = env.dir.path().join("locked.md");
+        std::fs::write(&locked, "old").unwrap();
+        let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&locked, permissions).unwrap();
+        cases.push(vec!["--report", "locked.md"]);
+    }
+    let before = file_names(env.dir.path());
+    for case in cases {
+        let o = env.scan(&env.url(), &[&["--yes"][..], &case].concat(), &[]);
+        assert_eq!(code(&o), 1, "{case:?}: {}", err(&o));
+        // A dry run writes nothing, so it does not care.
+        let o = env.scan(&env.url(), &[&["--dry-run"][..], &case].concat(), &[]);
+        assert_eq!(code(&o), 0, "{case:?}: {}", err(&o));
+    }
+    assert_eq!(t.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(file_names(env.dir.path()), before);
+}
+
+#[test]
+fn a_format_that_fails_to_write_does_not_stop_the_others() {
+    // The Markdown destination turns into a directory after the check before the scan.
+    let block: Arc<std::sync::OnceLock<PathBuf>> = Arc::default();
+    let at = block.clone();
+    let t = serve(move |_| {
+        if let Some(path) = at.get() {
+            let _ = std::fs::create_dir(path);
+        }
+        http("200 OK", "", "ok")
+    });
+    let env = Env::new(t.port, false);
+    block.set(env.report()).unwrap();
+    let o = env.scan(&env.url(), &["--yes", "--format", "md,json"], &[]);
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(env.dir.path().join("sentihelx-report.json").is_file());
+}
+
+#[test]
+fn a_baseline_with_a_byte_order_mark_is_accepted() {
+    let t = target_server();
+    let env = Env::new(t.port, false);
+    let o = env.scan(
+        &env.url(),
+        &["--yes", "--format", "json", "--report", "before.json"],
+        &[],
+    );
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    let path = env.dir.path().join("before.json");
+    let report = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("\u{feff}{report}")).unwrap();
+    let o = env.scan(&env.url(), &["--yes", "--baseline", "before.json"], &[]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
 }

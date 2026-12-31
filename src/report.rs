@@ -675,13 +675,36 @@ pub struct AtomicFileWriter {
 }
 
 impl AtomicFileWriter {
+    fn temp_path(&self) -> PathBuf {
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(format!(".{}.tmp", std::process::id()));
+        PathBuf::from(name)
+    }
+
+    /// Whether `write_report` can be expected to work: the temporary file can be created and the destination can be
+    /// replaced. Leaves nothing behind.
+    pub fn check(&self) -> io::Result<()> {
+        if let Ok(destination) = fs::metadata(&self.path) {
+            if destination.is_dir() {
+                return Err(io::Error::other("it is a directory"));
+            }
+            // Elsewhere a rename replaces a read-only file; on Windows it fails.
+            if cfg!(windows) && destination.permissions().readonly() {
+                return Err(io::Error::other("it is read-only"));
+            }
+        }
+        let tmp = self.temp_path();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        fs::remove_file(tmp)
+    }
+
     /// Writes to `<path>.<pid>.tmp` (same directory), flushes to disk and renames.
     /// Does not delete foreign temp files if one already exists; on Windows briefly retries transient locks.
     pub fn write_report(&self, content: &str) -> io::Result<()> {
-        let mut tmp_name = self.path.as_os_str().to_owned();
-        tmp_name.push(format!(".{}.tmp", std::process::id()));
-        let tmp = PathBuf::from(tmp_name);
-
+        let tmp = self.temp_path();
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

@@ -78,7 +78,7 @@ A unit test in `src/report.rs` fixes the keys listed below. It fails if one is r
 | `test_id` | string | The check id, for example `cookies-flags`. |
 | `category` | string | `headers`, `cors`, `auth`, `idor`, `cookies`, `exposure`, `methods` or `redirect`. |
 | `severity` | string | `low`, `medium`, `high` or `critical`. Fixed by the catalog; the LLM never changes it. |
-| `status` | string | `ran`, `not_run`, `timed_out` or `degraded`. `degraded` means a network error (connection refused or cut, TLS failure, broken body), a 429, 502, 503 or 504 from the target, or a 401 to a request that carried `[target.credential]`. |
+| `status` | string | `ran`, `not_run`, `timed_out` or `degraded`. `degraded` means a network error (connection refused or cut, TLS failure, broken body), a 429, 502, 503, 504 or 520 to 530 from the target, or a 401 to a request that carried `[target.credential]`. |
 | `status_reason` | string or null | Why the check did not complete. `null` when `status` is `ran`. |
 | `vulnerable` | boolean | `true` only if the check ran and its verdict starts with `VULNERABLE`. A check with `status` other than `ran` is never `vulnerable` and never clean: it has no verdict. |
 | `outcome` | string | `status` and `vulnerable` in one word: `vulnerable`, `ok`, `not_run`, `timed_out` or `degraded`. Added in 0.4.3. |
@@ -142,9 +142,9 @@ A URL scanner has no source file. The target URL, without credentials, query or 
 
 Every format masks these before writing:
 
-- URL values under sensitive keys (`token`, `password`, `session`, `code`, `sig` and similar), `key=value` and `"key": "value"` text under common secret keys, `Bearer` and `Basic` credentials, JWTs and JWEs, `AKIA` and `ASIA` access keys, and `PRIVATE KEY` blocks.
-- Tokens with a known prefix, masked whole: GitHub (`ghp_`, `gho_`, `ghu_`, `ghr_`, `ghs_`, `github_pat_`), GitLab (`glpat-`), Slack (`xoxb-`, `xoxp-`, `xapp-`), Stripe (`sk_live_`, `rk_live_`, `sk_test_`, `rk_test_`, `sk_org_live_`, `sk_org_test_`) and Anthropic (`sk-ant-`). A token is the prefix followed by a minimum number of letters, digits and the separators that vendor uses (`_`, `-` or `.`); a shorter run is left alone. The minimums are conservative floors, not the vendors' formats. Prefixes are case-sensitive, and a prefix glued to a preceding letter or digit does not match. Other prefixes, such as `npm_` or `sk-proj-`, are not recognized.
-- Every credential declared in `targets.toml`, in plain form, percent-encoded, percent-decoded and with JSON escapes (`\"`, `\/`). Base64-encoded copies are not searched.
+- URL values under sensitive keys (`token`, `password`, `session`, `code`, `sig`, `ticket`, `SAMLResponse` and similar), `key=value` and `"key": "value"` text under common secret keys, `Bearer` and `Basic` credentials, JWTs and JWEs, `AKIA` and `ASIA` access keys, and `PRIVATE KEY` blocks.
+- Tokens with a known prefix, masked whole: GitHub (`ghp_`, `gho_`, `ghu_`, `ghr_`, `ghs_`, `github_pat_`), GitLab (`glpat-`), Slack (`xoxb-`, `xoxp-`, `xapp-`), Stripe (`sk_live_`, `rk_live_`, `sk_test_`, `rk_test_`, `sk_org_live_`, `sk_org_test_`), Anthropic (`sk-ant-`) and Google API keys (`AIza`). A token is the prefix followed by a minimum number of letters, digits and the separators that vendor uses (`_`, `-` or `.`); a shorter run is left alone. The minimums are conservative floors, not the vendors' formats. Prefixes are case-sensitive, and a prefix glued to a preceding letter or digit does not match. Other prefixes, such as `npm_` or `sk-proj-`, are not recognized.
+- Every credential declared in `targets.toml`, in plain form, percent-encoded (once or twice), percent-decoded, with HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&#x27;`) and with JSON escapes (`\"`, `\/`), ignoring ASCII letter case. Base64-encoded copies are not searched.
 - In `Set-Cookie`, only the cookie name and the flags (`Secure`, `HttpOnly`, `SameSite`, `Max-Age`, `Priority`, `Partitioned`) stay readable. The value, `Path`, `Domain` and `Expires` become `[REDACTED]`.
 - Terminal control characters, bidirectional controls and invisible characters from the target.
 
