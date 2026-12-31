@@ -73,7 +73,8 @@ function open(search = '') {
     createTextNode: (text) => new Node('#text', String(text)),
     getElementById: (id) => document.all((n) => n.id === id)[0] || null
   });
-  const ctx = { document, Node, location: { search }, window: { scrollTo() {} }, console: { log() {}, error: (e) => page.errors.push(String(e)) } };
+  const window = { scrollTo() {}, getSelection: () => ({ selectAllChildren: (n) => { page.selected = n; } }) };
+  const ctx = { document, Node, location: { search }, window, console: { log() {}, error: (e) => page.errors.push(String(e)) } };
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
   const byId = document.getElementById;
@@ -140,6 +141,22 @@ const cases = {
     check('dropping keeps the browser from opening the file', ev.prevented, ev.prevented);
     check('dropping a file opens it', screens() === 'report,another', screens());
     check('the drag mark goes away', page.body.getAttribute('data-dragging') === null, page.body.attrs);
+
+    // What was not checked is said aloud too: "0 require action" alone reads as a clean result.
+    page = await load(report([unfinished('timed_out', { test_id: 'a' }), unfinished('not_run', { test_id: 'b' })]));
+    check('the announcement says what has no verdict', page.byId('live').textContent === 'Report loaded: 2 checks, 0 require action, 2 without a verdict or not run.', page.byId('live').textContent);
+
+    // A click selects the whole command; reaching it with the keyboard does the same, so it can be copied.
+    for (const bad of [null, file('{')]) {
+      page = open();
+      if (bad) await page.drop(bad);
+      const screen = bad ? 'error' : 'empty';
+      const command = page.byId(screen).all((n) => n.className === 'command')[0];
+      page.document.fire('focusin', { target: page.body });
+      check(screen + ': other focus selects nothing', !page.selected, page.selected?.tag);
+      page.document.fire('focusin', { target: command });
+      check(screen + ': focusing the command selects it', page.selected === command, page.selected?.tag);
+    }
   },
 
   async errors() {
@@ -264,6 +281,9 @@ const cases = {
     check('a lamp opens its row, scrolls to it and focuses it', row(page, 'fine').open && page.scrolled === row(page, 'fine') && page.focused === summary(page, 'fine'), page.focused?.seen);
     const labelled = page.report().all((n) => n.className.startsWith('group ')).every((s) => s.all((n) => n.id === s.getAttribute('aria-labelledby')).length === 1);
     check('each group is named by its heading', labelled, 'aria-labelledby');
+    const headings = page.report().all((n) => n.tag === 'h2').map((h) => h.textContent);
+    check('a title and its count are read as two words', headings.includes('Requires action 2') && headings.includes('No verdict 1'), headings);
+    check('the clean list has a heading too', section(page, 'Clean checks')?.all((n) => n.className === 'cleanbox').length === 1, headings);
   },
 
   // ---------- what --fail-on would do ----------
