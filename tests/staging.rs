@@ -365,6 +365,8 @@ fn tls_server() -> Server {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
     let cert = CertificateDer::from_pem_slice(include_bytes!("fixtures/tls/server.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/tls/server.key")).unwrap();
+    // rustls deprecates ring for lacking post-quantum key exchange, which a loopback test server does not need.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = Arc::new(
         rustls::ServerConfig::builder_with_provider(provider)
