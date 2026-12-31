@@ -844,16 +844,17 @@ impl<'a> Ctx<'a> {
 
     /// An error status that a second, unrelated page answers too is the whole site's answer (an access wall, a
     /// broken or missing deploy): the check cannot see the app. `path` is the one that answered `status`. The second
-    /// page is `/`, or the target's own path of the headers check, for an app with no page there.
+    /// page is `/`, or the target's own path of the headers check, for an app with no page there; its status is returned
+    /// when it was asked.
     fn site_wide(
         &self,
         log: &mut Log,
         path: &str,
         status: u16,
         headers: Vec<(String, String)>,
-    ) -> Result<(), Stop> {
+    ) -> Result<Option<u16>, Stop> {
         if status < 400 {
-            return Ok(());
+            return Ok(None);
         }
         if !config::method_allowed(self.target, "GET") {
             return Err(Stop::NotRun(format!(
@@ -872,7 +873,8 @@ impl<'a> Ctx<'a> {
         } else {
             home.to_string()
         };
-        if self.exec(log, "GET", &other, headers)?.status == status {
+        let second = self.exec(log, "GET", &other, headers)?.status;
+        if second == status {
             if matches!(status, 404 | 410) {
                 return Err(Stop::NotRun(format!(
                     "the whole site answers {status}: no page probed exists, so it may be down or not deployed. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers"
@@ -883,7 +885,25 @@ impl<'a> Ctx<'a> {
                 log.credential_hint(status)
             )));
         }
-        Ok(())
+        Ok((path != home).then_some(second))
+    }
+
+    /// `site_wide` for a check about to say `OK`: a home page that answers another error does not show the app
+    /// either (nginx with no files: 403 at `/`, 404 elsewhere; a firewall that starts to block halfway).
+    fn app_seen(
+        &self,
+        log: &mut Log,
+        path: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+    ) -> Result<(), Stop> {
+        match self.site_wide(log, path, status, headers)? {
+            Some(second) if second >= 400 => Err(Stop::NotRun(format!(
+                "{path} answered {status} and the home page {second}, so no page of the app was seen: it may be down, not deployed or blocking the scan. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers{}",
+                log.credential_hint(second)
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// The header `[target.credential]` travels in, for a check in `CREDENTIAL_CHECKS`. A header of the same
@@ -1169,7 +1189,7 @@ impl<'a> Ctx<'a> {
             // A wall can add CORS headers to its own error: the route answers only if the rest of the site differs.
             if let Some(status) = error.filter(|status| found.is_empty() && *status >= 400) {
                 let origin = vec![("Origin".into(), self.origin.clone())];
-                self.site_wide(log, path, status, origin)?;
+                self.app_seen(log, path, status, origin)?;
             }
         } else if !found.is_empty()
             && unanswered.is_empty()
@@ -1302,7 +1322,7 @@ impl<'a> Ctx<'a> {
             vec![],
         )?;
         if protected.status == baseline.status {
-            self.site_wide(log, path_of(t)?, protected.status, vec![])?;
+            self.app_seen(log, path_of(t)?, protected.status, vec![])?;
         }
         if protected.status >= 500 {
             return Err(Stop::NotRun(format!(
@@ -1847,7 +1867,7 @@ impl<'a> Ctx<'a> {
             if self.leaves_origin(&baseline) {
                 return Err(off_origin_not_run(&format!("{base}/"), baseline.status));
             }
-            self.site_wide(log, &asked, baseline.status, vec![])?;
+            self.app_seen(log, &asked, baseline.status, vec![])?;
         }
         Ok(if found.is_empty() {
             format!(
@@ -7072,6 +7092,54 @@ path_template = \"/r/{id}\"",
                 );
             }
             assert!(!f.response.contains("dXNlcjpwYS5zcw"), "{}", f.response);
+        }
+
+        #[test]
+        fn no_ok_when_the_home_page_is_an_error_too_even_a_different_one() {
+            for (home, rest) in [(403, 404), (401, 403), (500, 404)] {
+                let fx = spawn(move |r| reply(if r.path == "/" { home } else { rest }, &[], "x"));
+                let findings = scan(&fx, &target_with(&fx, None));
+                for id in ["auth-bypass-admin", "exposed-files"] {
+                    let f = by_id(&findings, id);
+                    assert!(
+                        matches!(f.status, Status::NotRun(_)),
+                        "{home}/{rest} {id}: {}",
+                        f.evidence
+                    );
+                }
+            }
+            // A page of the app that answers settles it: an API with nothing at `/`.
+            let fx = spawn(|r| match r.path.as_str() {
+                "/v1" => reply(200, &[], "[]"),
+                "/" => reply(403, &[], "x"),
+                _ => reply(404, &[], "x"),
+            });
+            let mut t = target_with(&fx, None);
+            t.paths
+                .insert("headers-security-basic".into(), "/v1".into());
+            let findings = scan(&fx, &t);
+            for id in ["auth-bypass-admin", "exposed-files"] {
+                let f = by_id(&findings, id);
+                assert!(f.evidence.starts_with("OK"), "{id}: {}", f.evidence);
+            }
+        }
+
+        #[test]
+        fn a_block_that_starts_at_the_first_probe_is_not_ok_for_exposed_files() {
+            let banned = std::sync::atomic::AtomicBool::new(false);
+            let fx = spawn(move |r| {
+                use std::sync::atomic::Ordering::SeqCst;
+                if r.path.starts_with("/.git") {
+                    banned.store(true, SeqCst);
+                }
+                if banned.load(SeqCst) {
+                    return reply(403, &[], "blocked");
+                }
+                reply(if r.path == "/" { 200 } else { 404 }, &[], "x")
+            });
+            let findings = scan(&fx, &target_with(&fx, None));
+            let f = by_id(&findings, "exposed-files");
+            assert!(matches!(f.status, Status::NotRun(_)), "{}", f.evidence);
         }
 
         #[test]
