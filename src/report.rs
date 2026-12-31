@@ -1115,6 +1115,42 @@ mod tests {
         assert!(out.contains("\\[click\\]"));
     }
 
+    /// Everything of a finding that a target or a catalog writes reaches the Markdown as text, and no format with terminal codes.
+    #[test]
+    fn render_report_escapes_every_text_of_a_finding() {
+        let hostile = |name: &str| format!("VULNERABLE ![{name}](//x)\n# {name}\u{1b}[31m");
+        let mut f = finding(0, "T0#0", Status::Ran);
+        f.request = hostile("request");
+        f.response = hostile("response");
+        f.evidence = hostile("evidence");
+        f.issues = vec![hostile("issue")];
+        f.fix = Some(hostile("fix"));
+        f.limits = Some(hostile("limits"));
+        f.manual_check = Some(hostile("manual"));
+        f.reference = Some(hostile("reference"));
+        let json = render_json(std::slice::from_ref(&f), &[]);
+        assert!(json.contains("# evidence") && json.contains("# fix"));
+        assert!(
+            !json.contains("\\u001b") && !json.contains("[31m"),
+            "{json}"
+        );
+        let out = render_report(&[f], &[]);
+        for name in [
+            "request",
+            "response",
+            "evidence",
+            "issue",
+            "fix",
+            "limits",
+            "manual",
+            "reference",
+        ] {
+            assert!(out.contains(&format!("!\\[{name}\\]")), "{name}: {out}");
+            assert!(!out.contains(&format!("\n# {name}")), "{name}: {out}");
+        }
+        assert!(!out.contains('\u{1b}'), "{out}");
+    }
+
     #[test]
     fn render_report_header_carries_utc_date() {
         let out = render_report_with(&[], &[], "2026-11-16T01:02:03Z", &Cwes::new());
