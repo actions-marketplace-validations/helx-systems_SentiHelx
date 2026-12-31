@@ -122,9 +122,13 @@ pub fn result_line(findings: &[Finding]) -> String {
     )
 }
 
-/// Without an LLM every finding is `needs_review`: on a check with no problem that label only confuses.
+/// The rationale of every finding when no LLM was asked for (`LlmError::NotConfigured`).
+const NO_LLM: &str = "triage unavailable: no LLM configured";
+
+/// Without an LLM every finding is `needs_review`, which says nothing. One that was asked and failed is said where there is
+/// something to review.
 fn shows_label(f: &Finding, v: &Verdict) -> bool {
-    v.source != Source::LlmUnavailable || is_vulnerable_ran(f)
+    v.source != Source::LlmUnavailable || (is_vulnerable_ran(f) && v.rationale != NO_LLM)
 }
 
 /// The problems and what each one means, worst first: where a reader starts.
@@ -136,14 +140,22 @@ fn render_problems(findings: &[&Finding]) -> String {
     problems.sort_by_key(|f| std::cmp::Reverse(f.severity));
     let mut out = String::from("## Problems, worst first\n\n");
     for f in problems {
+        let evidence = f.evidence.split(" | ").next().unwrap_or_default();
+        let found = match &f.impact {
+            Some(impact) => format!(
+                "{impact} Found: {}.",
+                evidence.trim_start_matches("VULNERABLE: ")
+            ),
+            None => evidence.to_owned(),
+        };
         out.push_str(&format!(
             "- **{}** {}: {}\n",
             severity_text(f.severity),
             clean(&f.test_id),
-            clean(f.impact.as_deref().unwrap_or(&f.evidence))
+            clean(&found)
         ));
     }
-    out.push_str("\nEach one has its section below, with what was found and how to fix it.\n\n");
+    out.push_str("\nEach one has its section below, with how to fix it and how to check it by hand: do that before you act on it.\n\n");
     out
 }
 
@@ -208,7 +220,7 @@ pub fn render_report_with(
         .count();
     if non_llm > 0 {
         out.push_str(&format!(
-            "> {non_llm} result(s) were not reviewed by an LLM (it is optional). Check each problem by hand before you act on it: its section says how.\n\n"
+            "> Warning: {non_llm} verdict(s) do not come from the LLM (triage degraded or unavailable). Treat as `needs_review` until reviewed by hand.\n\n"
         ));
     }
 
@@ -216,9 +228,14 @@ pub fn render_report_with(
     out.push_str(&render_scope(&ordered));
     for f in ordered {
         out.push_str(&format!(
-            "## {} ({})\n\n",
+            "## {} ({}): {}\n\n",
             clean(&f.test_id),
-            clean(&f.category)
+            clean(&f.category),
+            match f.status {
+                Status::Ran if is_vulnerable_ran(f) => "problem",
+                Status::Ran => "OK",
+                _ => "not checked",
+            }
         ));
         out.push_str(&format!("- ID: {}\n", clean(&f.id)));
         out.push_str(&format!("- Severity: {}\n", severity_text(f.severity)));
@@ -1037,7 +1054,7 @@ mod tests {
             Source::Degraded(DegradedReason::Missing),
         )];
         let out = render_report(&findings, &verdicts);
-        assert!(out.contains("> 1 result(s) were not reviewed by an LLM"));
+        assert!(out.contains("Warning: 1 verdict(s) do not come from the LLM"));
         assert!(out.contains("Verdict source: degraded (missing)"));
     }
 
@@ -1247,7 +1264,7 @@ mod tests {
         assert_eq!(result_line(&findings), result);
         let out = render_report(&findings, &[]);
         assert!(
-            out.contains(&format!("\nResult: {result}\n\n## Problems, worst first\n\n- **critical** T1: VULNERABLE: found 1\n- **low** T0: A small thing.\n\n")),
+            out.contains(&format!("\nResult: {result}\n\n## Problems, worst first\n\n- **critical** T1: VULNERABLE: found 1\n- **low** T0: A small thing. Found: found 0.\n\n")),
             "{out}"
         );
         assert_eq!(
@@ -1272,22 +1289,25 @@ mod tests {
             finding(1, "T1#0", Status::Ran),
             finding(2, "T2#0", Status::NotRun("no reason".into())),
         ];
-        let labels = |source: Source| {
+        let labels = |source: Source, rationale: &str| {
             let verdicts: Vec<Verdict> = findings
                 .iter()
-                .map(|f| verdict(&f.id, Label::NeedsReview, "", source.clone()))
+                .map(|f| verdict(&f.id, Label::NeedsReview, rationale, source.clone()))
                 .collect();
             let out = render_report(&findings, &verdicts);
             (
                 out.matches("- Label: needs_review").count(),
-                out.contains("> 1 result(s) were not reviewed by an LLM"),
+                out.contains("Warning: 1 verdict(s) do not come from the LLM"),
             )
         };
-        assert_eq!(labels(Source::LlmUnavailable), (1, true));
-        assert_eq!(labels(Source::Llm), (3, false));
+        assert_eq!(labels(Source::LlmUnavailable, NO_LLM), (0, false));
+        // Asked and failed: that is worth a warning.
+        let failed = "triage unavailable: exit 3";
+        assert_eq!(labels(Source::LlmUnavailable, failed), (1, true));
+        assert_eq!(labels(Source::Llm, ""), (3, false));
         // A label that the LLM left out is worth saying on any finding.
         assert_eq!(
-            labels(Source::Degraded(DegradedReason::Missing)),
+            labels(Source::Degraded(DegradedReason::Missing), ""),
             (3, false)
         );
     }

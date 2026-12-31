@@ -528,6 +528,9 @@ fn without_an_llm_the_summary_counts_problems_and_no_labels() {
         "{stderr}"
     );
     assert!(!stderr.contains(" needs_review, "), "{stderr}");
+    let report = std::fs::read_to_string(env.report()).unwrap();
+    assert!(!report.contains("- Label: "), "{report}");
+    assert!(!report.contains("Warning: "), "{report}");
     assert!(!stderr.contains("No check finished"), "{stderr}");
 }
 
