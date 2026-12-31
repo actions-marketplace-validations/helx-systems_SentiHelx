@@ -205,7 +205,10 @@ pub fn run_with_timeout(
                 Err(Stop::NotRun("method not allowed".into()))
             } else {
                 match &ctx {
-                    Ok(c) => c.dispatch(&with_path_override(target, t), now, &mut log),
+                    Ok(c) => {
+                        let result = c.dispatch(&with_path_override(target, t), now, &mut log);
+                        c.unless_down(result, &mut log)
+                    }
                     Err(msg) => Err(Stop::NotRun(msg.clone())),
                 }
             };
@@ -413,6 +416,8 @@ struct Log {
     notes: Vec<String>,
     /// Keys of the problems the check found (`Finding.issues`).
     issues: Vec<String>,
+    /// The last path that answered 500.
+    broke: Option<String>,
     /// What the check could not judge (`Finding.partial`).
     partial: Option<Status>,
     /// The error status of the page the check judges, if it answered one (see `dispatch`).
@@ -706,6 +711,7 @@ impl<'a> Ctx<'a> {
         if crate::is_interrupted() {
             return Err(Stop::NotRun("interrupted by Ctrl+C".into()));
         }
+        let asked = path;
         // The one place the `base_path` prefix is added, so no check, probe or baseline can skip it.
         let path = self
             .target
@@ -761,6 +767,9 @@ impl<'a> Ctx<'a> {
                     &self.secrets
                 ))
             ));
+        }
+        if resp.status == 500 {
+            log.broke = Some(asked.to_string());
         }
         if resp.status == 429 {
             return Err(Stop::Degraded(
@@ -821,26 +830,9 @@ impl<'a> Ctx<'a> {
                 "{path} answered {status} and GET is not in allowed_methods, so whether the whole site does cannot be told: allow it"
             )));
         }
-        let home = self
-            .target
-            .paths
-            .get("headers-security-basic")
-            .map_or("/", String::as_str);
-        let other = if path == home {
-            let random = nonce();
-            log.probes.push(random.clone());
-            format!("/sentihelx-{random}")
-        } else {
-            home.to_string()
-        };
+        let (home, other) = self.unrelated_page(log, path);
         let second = self.exec(log, "GET", &other, headers)?.status;
         if second == status {
-            // The app broke, maybe halfway through the scan: as incomplete as a 502, not a check that does not apply.
-            if status == 500 {
-                return Err(Stop::Degraded(
-                    "the whole site answers 500: the app is broken, or broke during the scan. Fix it or restart it, then scan again".into(),
-                ));
-            }
             if matches!(status, 404 | 410) {
                 return Err(Stop::NotRun(format!(
                     "the whole site answers {status}: no page probed exists, so it may be down or not deployed. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers"
@@ -852,6 +844,53 @@ impl<'a> Ctx<'a> {
             )));
         }
         Ok((path != home).then_some(second))
+    }
+
+    /// The home page of the target, and the page to ask next to `path`: that one, or a random one if `path` is it.
+    fn unrelated_page(&self, log: &mut Log, path: &str) -> (&str, String) {
+        let home = self
+            .target
+            .paths
+            .get("headers-security-basic")
+            .map_or("/", String::as_str);
+        if path != home {
+            return (home, home.to_string());
+        }
+        let random = nonce();
+        log.probes.push(random.clone());
+        (home, format!("/sentihelx-{random}"))
+    }
+
+    /// A 500 on one route is an answer of the app. If an unrelated page answers it too, the app broke, maybe halfway
+    /// through the scan: the check is as incomplete as with a 502, whatever it made of its other answers.
+    fn unless_down(&self, result: Result<String, Stop>, log: &mut Log) -> Result<String, Stop> {
+        let Some(path) = log.broke.take() else {
+            return result;
+        };
+        if matches!(result, Err(Stop::Degraded(_) | Stop::TimedOut(_)))
+            || !config::method_allowed(self.target, "GET")
+        {
+            return result;
+        }
+        let (_, other) = self.unrelated_page(log, &path);
+        let notes = log.notes.len();
+        let answer = self.exec(log, "GET", &other, vec![]);
+        // Its redirect, if any, says nothing about the check.
+        log.notes.truncate(notes);
+        let stop = match answer {
+            Ok(r) if r.status == 500 => Stop::Degraded(
+                "the whole site answers 500: the app is broken, or broke during the scan. Fix it or restart it, then scan again".into(),
+            ),
+            Err(stop @ (Stop::Degraded(_) | Stop::TimedOut(_))) => stop,
+            _ => return result,
+        };
+        match result {
+            Ok(verdict) if is_vulnerable(&verdict) => {
+                log.partial(stop.status());
+                Ok(verdict)
+            }
+            _ => Err(stop),
+        }
     }
 
     /// `site_wide` for a check about to say `OK`: a home page that answers another error does not show the app
@@ -1631,6 +1670,7 @@ impl<'a> Ctx<'a> {
             ("a protocol-relative URL", format!("//{host}/")),
         ];
         let mut redirects = 0;
+        let mut broken = 0;
         let mut forwarded = false;
         let mut last = 0;
         let mut hits: Vec<String> = Vec::new();
@@ -1656,6 +1696,7 @@ impl<'a> Ctx<'a> {
                     )));
                 }
                 last = r.status;
+                broken += usize::from(last >= 500);
                 // A single Location: with none or several a browser has nothing reliable to follow.
                 let mut locations = r.headers_named("location");
                 if let (true, Some(location), None) = (
@@ -1702,6 +1743,11 @@ impl<'a> Ctx<'a> {
         if redirects == 0 {
             return Err(Stop::NotRun(format!(
                 "no probe answered a redirect (last status {last}): {path} may need a login or redirect only after a POST"
+            )));
+        }
+        if broken > 0 {
+            return Err(Stop::NotRun(format!(
+                "{path} answered a server error to {broken} probe(s), so where those would redirect cannot be told: check the server log"
             )));
         }
         Ok(format!(
@@ -2403,7 +2449,7 @@ mod tests {
     use crate::config::{load_catalog, Auth};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::thread;
 
@@ -4009,7 +4055,8 @@ mod tests {
             } else {
                 "<html>app shell</html>".to_string()
             };
-            reply(status, &[], &body)
+            // Only TRACE answers `status`: a 500 everywhere is a broken app.
+            reply(if r.method == "TRACE" { status } else { 200 }, &[], &body)
         })
     }
 
@@ -4371,8 +4418,53 @@ mod tests {
                 "{status}"
             );
             assert!(!f.evidence.starts_with("OK"), "{status}: {}", f.evidence);
-            assert_eq!(fx.hits(), 6, "{status}");
+            // A 500 asks one page more: whether the whole site answers it.
+            let asked = 6 + usize::from(status == 500);
+            assert_eq!(fx.hits(), asked, "{status}");
         }
+    }
+
+    /// One safe redirect does not speak for the probes that got a server error.
+    #[test]
+    fn runner_open_redirect_with_probes_that_break_is_not_run_never_ok() {
+        for broken in [500, 501] {
+            let fx = login_server(move |param, value| {
+                if param == "next" && value.starts_with("https") {
+                    redirect_to("/")
+                } else {
+                    reply(broken, &[], "")
+                }
+            });
+            let f = open_redirect(&fx);
+            let why = "/login answered a server error to 5 probe(s), so where those would redirect cannot be told: check the server log";
+            assert_eq!(f.status, Status::NotRun(why.into()), "{broken}");
+        }
+    }
+
+    /// What was found stays found, but the paths after it were not judged.
+    #[test]
+    fn runner_a_finding_before_the_app_breaks_is_kept_as_incomplete() {
+        let broken = AtomicBool::new(false);
+        let fx = spawn(move |r| {
+            if broken.load(Ordering::SeqCst) {
+                return reply(500, &[], "boom");
+            }
+            match r.path.as_str() {
+                "/.env" => {
+                    broken.store(true, Ordering::SeqCst);
+                    reply(200, &[], "SECRET_KEY=x\n")
+                }
+                "/" => reply(200, &[], "home"),
+                _ => reply(404, &[], "no"),
+            }
+        });
+        let f = run_one("exposed_files", "GET", "path = \"/\"", &fx, None);
+        assert!(f.evidence.starts_with("VULNERABLE"), "{}", f.evidence);
+        assert!(
+            matches!(f.partial, Some(Status::Degraded(_))),
+            "{:?}",
+            f.partial
+        );
     }
 
     #[test]
@@ -4391,7 +4483,10 @@ mod tests {
     #[test]
     fn runner_allow_on_an_error_answer_is_not_run_never_ok() {
         for status in [403, 404, 500] {
-            let fx = spawn(move |_| reply(status, &[("Allow", "GET, HEAD")], ""));
+            let fx = spawn(move |r| {
+                let status = if r.method == "OPTIONS" { status } else { 200 };
+                reply(status, &[("Allow", "GET, HEAD")], "")
+            });
             let f = run_one(
                 "methods_allow_dangerous",
                 "OPTIONS",
@@ -7824,11 +7919,6 @@ path_template = \"/r/{id}\"",
                 let why = match &f.status {
                     Status::NotRun(why) if status == 401 => why,
                     Status::Degraded(why) if status == 500 => why,
-                    // A 500 on the protected path alone already says the check did not run.
-                    Status::NotRun(why) if check == "auth_bypass_baseline" => {
-                        assert!(why.contains("500"), "{why}");
-                        continue;
-                    }
                     other => panic!("{check} {status}: {other:?} {}", f.evidence),
                 };
                 assert!(why.contains("whole site"), "{check}: {why}");
