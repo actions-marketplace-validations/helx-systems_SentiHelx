@@ -16,7 +16,7 @@ use reqwest::header::HeaderValue;
 use reqwest::{redirect, Method, Url};
 
 use crate::config::{self, Catalog, Identity, IdentityType, Target, TestDef};
-use crate::redact::{self, MASK};
+use crate::redact::{self, unescaped_layers, Layer, MASK};
 use crate::types::{Finding, Status};
 
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -231,10 +231,9 @@ pub fn with_path_override<'a>(target: &Target, t: &'a TestDef) -> Cow<'a, TestDe
     Cow::Owned(o)
 }
 
-/// Forms in which a credential can reappear in the target: the whole value, each `n=v` pair of a
-/// `a=1; b=2` value, each `v` of 8 or more characters, their percent-decoded form and the `%`-encoded forms of all that.
-/// Longest first, so a secret contained in another leaves no remainder. A short `v` is only masked as a pair.
-// ponytail: base64 is not covered; JSON and \/ escapes are derived to avoid leaks if the target reflects them.
+/// The parts of a declared credential that a target may repeat on their own: the whole value, each `n=v` pair of a
+/// `a=1; b=2` value and each `v` of 8 or more characters. A short `v` is only masked as a pair. How they may come
+/// written is `pre_scrub`'s business.
 fn secrets(target: &Target) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut values: Vec<&str> = target
@@ -254,83 +253,18 @@ fn secrets(target: &Target) -> Vec<String> {
         );
     }
     for value in values {
-        let mut forms = vec![value.to_owned()];
+        out.push(value.to_owned());
         for pair in value.split(';').map(str::trim) {
             if let Some((_, v)) = pair.split_once('=').filter(|(_, v)| !v.is_empty()) {
-                forms.push(pair.to_owned());
+                out.push(pair.to_owned());
                 if v.chars().count() >= 8 {
-                    forms.push(v.to_owned());
+                    out.push(v.to_owned());
                 }
             }
         }
-        // A target may decode a cookie before echoing it. Short results would mask ordinary text.
-        let decoded: Vec<String> = forms
-            .iter()
-            .map(|form| (form, redact::pct_decode(form)))
-            .filter(|(form, plain)| *form != plain && plain.chars().count() >= 8)
-            .map(|(_, plain)| plain)
-            .collect();
-        forms.extend(decoded);
-        // Letter case is not listed: `pre_scrub` ignores it.
-        for form in forms.clone() {
-            let encoded = percent_encode(&form);
-            let plus = encoded.replace("%20", "+");
-            forms.push(percent_encode(&plus));
-            forms.push(percent_encode(&encoded));
-            forms.push(plus);
-            forms.push(encoded);
-            forms.extend(html_escapes(&form));
-            let j_esc = json_escape(&form);
-            if j_esc != form {
-                forms.push(j_esc.clone());
-            }
-            if form.contains('/') {
-                forms.push(form.replace('/', "\\/"));
-                if j_esc != form {
-                    forms.push(j_esc.replace('/', "\\/"));
-                }
-            }
-        }
-        out.extend(forms);
     }
     out.retain(|s| !s.is_empty());
-    out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    out.dedup();
     out
-}
-
-/// Escapes special characters per JSON (RFC 8259) without the surrounding quotes.
-fn json_escape(s: &str) -> String {
-    if let Ok(json) = serde_json::to_string(s) {
-        if json.len() >= 2 && json.starts_with('"') && json.ends_with('"') {
-            return json[1..json.len() - 1].to_owned();
-        }
-    }
-    s.to_owned()
-}
-
-/// `%XX` for every byte outside the unreserved set (RFC 3986); the space comes out as `%20`.
-fn percent_encode(s: &str) -> String {
-    s.bytes().fold(String::new(), |mut out, b| {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-        out
-    })
-}
-
-/// `s` as HTML escapers write it: `&`, `<` and `>` always; each quote either as is or as an entity.
-fn html_escapes(s: &str) -> impl Iterator<Item = String> {
-    let text = s
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    ["\"", "&quot;"].into_iter().flat_map(move |double| {
-        let text = text.replace('"', double);
-        ["'", "&#39;", "&#x27;"].map(|single| text.replace('\'', single))
-    })
 }
 
 /// Last barrier: even if the target repeats a credential in plain text, it does not reach the Finding.
@@ -342,27 +276,50 @@ fn scrub(text: &str, secrets: &[String]) -> String {
 /// Replaces the declared credentials in raw text. It runs before the heuristic masking: that one can
 /// cover only the prefix of a credential (`ghp_` + 36 characters of a longer value), and the literal would
 /// no longer be found afterwards, leaving its tail readable.
+/// A target may recase or escape what it echoes, so each value is looked for, as declared and with its own escapes
+/// undone, in the text as written and under each layer of escapes.
+// shortcut: base64 copies are not found; decode them too if a target is seen echoing one.
 fn pre_scrub(text: &str, secrets: &[String]) -> String {
-    secrets
-        .iter()
-        .fold(text.to_owned(), |out, s| mask_any_case(out, s))
-}
-
-/// `text` with every occurrence of `secret` masked, ignoring ASCII case: a target may echo it recased.
-fn mask_any_case(text: String, secret: &str) -> String {
-    // ASCII lowercasing keeps every byte position, so matches in the copy are cut from the original.
-    let (low, needle) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let layers = unescaped_layers(text);
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets {
+        let forms = unescaped_layers(secret);
+        for (depth, needle) in forms.iter().map(|form| &form.bytes).enumerate() {
+            for Layer { bytes, origin } in &layers {
+                hits.extend(
+                    bytes
+                        .windows(needle.len())
+                        .enumerate()
+                        .filter(|(_, window)| window == needle)
+                        .map(|(at, _)| (origin[at].0, origin[at + needle.len() - 1].1))
+                        // A value left short once its own escapes are undone would mask ordinary text.
+                        .filter(|(start, end)| {
+                            depth == 0 || needle.len() >= 8 || end - start >= secret.len()
+                        }),
+                );
+            }
+        }
+    }
+    hits.sort_unstable();
     let mut out = String::new();
-    let mut end = 0;
-    for (at, found) in low.match_indices(&needle) {
-        out.push_str(&text[end..at]);
+    let mut done = 0;
+    let mut hits = hits.into_iter().peekable();
+    while let Some((mut start, mut end)) = hits.next() {
+        while let Some((_, next)) = hits.next_if(|(next, _)| *next < end) {
+            end = end.max(next);
+        }
+        // An escaped byte of the value can equal part of a character.
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        out.push_str(&text[done..start]);
         out.push_str(MASK);
-        end = at + found.len();
+        done = end;
     }
-    if end == 0 {
-        return text;
-    }
-    out.push_str(&text[end..]);
+    out.push_str(&text[done..]);
     out
 }
 
@@ -5746,19 +5703,112 @@ http_requests_total{user=\"u-secret\"} 7
         assert_eq!(scrubbed(&t, "q=tok%2fabcdef%3dxyz%201"), "q=[REDACTED]");
     }
 
+    type Escaper = (&'static str, fn(&str) -> String);
+
+    /// Ways a target may write a value it echoes, one per family of escaper.
+    fn escapers() -> Vec<Escaper> {
+        fn each(s: &str, safe: fn(char) -> bool, write: fn(u32) -> String) -> String {
+            s.chars()
+                .map(|c| if safe(c) { c.into() } else { write(c as u32) })
+                .collect()
+        }
+        fn alnum(c: char) -> bool {
+            c.is_ascii_alphanumeric()
+        }
+        fn plain(c: char) -> bool {
+            !"&<>\"'".contains(c)
+        }
+        vec![
+            ("url", |s| each(s, alnum, |c| format!("%{c:02X}"))),
+            ("url lower", |s| each(s, alnum, |c| format!("%{c:02x}"))),
+            ("form", |s| {
+                each(s, |c| alnum(c) || c == ' ', |c| format!("%{c:02X}")).replace(' ', "+")
+            }),
+            ("html decimal", |s| each(s, plain, |c| format!("&#{c};"))),
+            ("html hex", |s| each(s, plain, |c| format!("&#x{c:X};"))),
+            ("html zeros", |s| each(s, plain, |c| format!("&#{c:05};"))),
+            ("html all", |s| each(s, |_| false, |c| format!("&#{c};"))),
+            ("html names", |s| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&apos;")
+                    .replace('/', "&sol;")
+                    .replace('=', "&equals;")
+            }),
+            ("json", |s| {
+                let json = serde_json::to_string(s).unwrap();
+                json[1..json.len() - 1].replace('/', "\\/")
+            }),
+            ("json unicode", |s| {
+                each(s, plain, |c| format!("\\u{c:04x}"))
+            }),
+            ("js hex", |s| each(s, plain, |c| format!("\\x{c:02x}"))),
+            ("upper", |s| s.to_ascii_uppercase()),
+        ]
+    }
+
     #[test]
-    fn runner_secrets_sorted_longest_first_without_duplicates() {
+    fn runner_scrub_masks_a_credential_under_any_chain_of_three_escapes() {
         let t = auth_of(
-            "session=abc123XYZ",
-            (IdentityType::Bearer, "session=abc123XYZ"),
+            "Zq9&CRED<x>'7\"/k=+ e",
+            (IdentityType::Bearer, "other-value-12345"),
         );
+        let escapers = escapers();
+        for (a, first) in &escapers {
+            for (b, second) in &escapers {
+                for (c, third) in &escapers {
+                    let echoed = third(&second(&first("Zq9&CRED<x>'7\"/k=+ e")));
+                    assert_eq!(
+                        scrubbed(&t, &format!("q: {echoed} .")),
+                        "q: [REDACTED] .",
+                        "{a}, {b}, {c}: {echoed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn runner_scrub_leaves_the_text_around_a_credential_as_it_came() {
+        let t = auth_of("a&b", (IdentityType::Bearer, "%41%42"));
+        for (text, shown) in [
+            ("a%26b", "[REDACTED]"),
+            (
+                "x=%26&y=&amp;z a&amp;b \\u0026",
+                "x=%26&y=&amp;z [REDACTED] \\u0026",
+            ),
+            // `%41%42` reads `AB`, which is also ordinary text.
+            ("AB lab %41%42 %2541%2542", "AB lab [REDACTED] [REDACTED]"),
+            // An escape cut short, or one whose tail is the start of the value, hides nothing.
+            ("%2a&b", "%2[REDACTED]"),
+            ("%C3a&b\u{e9}", "%C3[REDACTED]\u{e9}"),
+            ("50% & \\ &; &#; &#x; \\u12", "50% & \\ &; &#; &#x; \\u12"),
+        ] {
+            assert_eq!(scrubbed(&t, text), shown, "{text}");
+        }
+        // Bytes that are not text on their own: the mask never cuts a character.
+        let t = auth_of("abcdefgh%C3", (IdentityType::Bearer, "other-value-12345"));
+        assert_eq!(scrubbed(&t, "abcdefgh\u{e9}!"), "[REDACTED]!");
+        // Eight layers deep and no further: a hostile nesting costs no more than that.
+        let t = auth_of("a&b", (IdentityType::Bearer, "other-value-12345"));
+        let nested = |layers: usize| format!("a%{}26b", "25".repeat(layers - 1));
+        assert_eq!(scrubbed(&t, &nested(8)), "[REDACTED]");
+        assert_eq!(scrubbed(&t, &nested(200_000)), nested(200_000));
+    }
+
+    #[test]
+    fn runner_secrets_are_the_value_its_pairs_and_their_long_values() {
+        let t = auth_of("sid=abc123XYZ; a=1", (IdentityType::Bearer, "tok"));
         assert_eq!(
             secrets(&t),
-            vec![
-                "session%253Dabc123XYZ".to_owned(),
-                "session%3Dabc123XYZ".to_owned(),
-                "session=abc123XYZ".to_owned(),
-                "abc123XYZ".to_owned(),
+            [
+                "sid=abc123XYZ; a=1",
+                "sid=abc123XYZ",
+                "abc123XYZ",
+                "a=1",
+                "tok"
             ]
         );
     }
