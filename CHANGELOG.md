@@ -4,6 +4,12 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+### Upgrading from 0.6.1
+
+A CI job that is green today can turn red:
+
+- A 500 on the whole site makes a check `degraded`, where it was `not_run`. With `--fail-on` that exits 5 at or above the threshold, even if the 500 started halfway through the scan and other checks had finished. Scan again once the app answers.
+
 ## [0.6.1] - 2026-12-31
 
 ### Upgrading from 0.6.0

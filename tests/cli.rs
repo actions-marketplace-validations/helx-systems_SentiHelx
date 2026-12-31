@@ -5358,6 +5358,35 @@ fn fail_on_exits_5_when_no_check_at_the_threshold_ran() {
     assert_eq!(code(&o), 4, "{}", err(&o));
 }
 
+/// The app breaks halfway: what it had answered does not make the rest a pass.
+#[test]
+fn fail_on_exits_5_when_the_whole_site_starts_to_answer_500() {
+    let broken = std::sync::atomic::AtomicBool::new(false);
+    let t = serve(move |req| {
+        if req.starts_with("GET /admin ") {
+            broken.store(true, Ordering::SeqCst);
+        }
+        if broken.load(Ordering::SeqCst) {
+            return http("500 Internal Server Error", "", "boom");
+        }
+        let page = "Content-Security-Policy: default-src 'self'\r\n";
+        http("200 OK", page, "home")
+    });
+    let env = Env::new(t.port, false);
+    let o = env.scan(&env.url(), &["--yes", "--fail-on", "high"], &[]);
+    assert_eq!(code(&o), 5, "{}", err(&o));
+    assert!(
+        err(&o).contains("cors-reflected-credentials... OK"),
+        "{}",
+        err(&o)
+    );
+    assert!(
+        err(&o).contains("the whole site answers 500"),
+        "{}",
+        err(&o)
+    );
+}
+
 #[test]
 fn a_report_over_a_file_the_command_reads_exits_1_before_any_request() {
     let t = target_server();
