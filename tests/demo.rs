@@ -209,13 +209,13 @@ fn the_fixed_python_login_only_goes_to_its_own_pages() {
     };
     assert_eq!(goes_to("/account%3Ftab=1"), "/account?tab=1");
     for other in [
-        "https://evil.example/",
-        "//evil.example/",
-        "///evil.example/",
-        "/%5Cevil.example/",
-        "/%09/evil.example/",
-        "/%0A/evil.example/",
-        "%5C%5Cevil.example/",
+        "https://evil.example/x",
+        "//evil.example/x",
+        "///evil.example/x",
+        "/%5Cevil.example/x",
+        "/%09/evil.example/x",
+        "/%0A/evil.example/x",
+        "%5C%5Cevil.example/x",
         "javascript:alert(1)",
         "evil.example",
         "%20/account",
@@ -246,6 +246,7 @@ fn the_demo_leaves_nothing_running_and_does_not_touch_targets_toml() {
     let seen = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{seen}");
     assert!(seen.contains("Result: 12 problems"), "{seen}");
+    assert!(seen.ends_with("then sentihelx scan <url>\n"), "{seen}");
     assert!(!dir.path().join("other.md").exists());
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "not even valid");
     let port = seen.split("http://127.0.0.1:").nth(1).unwrap();

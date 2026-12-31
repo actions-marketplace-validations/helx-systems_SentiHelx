@@ -166,15 +166,16 @@ mod tests {
             headers[0].1.clone()
         };
         assert_eq!(goes_to("/account?tab=1"), "/account?tab=1");
+        // With a path: without one, following it by mistake would also end in "/".
         for other in [
-            "https://evil.example/",
-            "http://evil.example/",
-            "//evil.example/",
-            "///evil.example/",
-            "/\\evil.example/",
-            "/\t/evil.example/",
-            "/\n/evil.example/",
-            "\\\\evil.example/",
+            "https://evil.example/x",
+            "http://evil.example/x",
+            "//evil.example/x",
+            "///evil.example/x",
+            "/\\evil.example/x",
+            "/\t/evil.example/x",
+            "/\n/evil.example/x",
+            "\\\\evil.example/x",
             "javascript:alert(1)",
             "evil.example",
             " /account",
