@@ -1279,11 +1279,11 @@ impl<'a> Ctx<'a> {
                     path_of(t)?
                 )));
             }
+            // Only what is below the protected path: the prefix may be named `/auth` itself.
             let below = to
                 .strip_prefix(from.trim_end_matches('/'))
-                .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1);
-            let destination = to.to_ascii_lowercase();
-            if below && !SIGN_IN_WORDS.iter().any(|word| destination.contains(word)) {
+                .filter(|rest| rest.starts_with('/') && rest.len() > 1);
+            if below.is_some_and(|rest| !rest.split('/').any(is_sign_in_segment)) {
                 return Err(Stop::NotRun(format!(
                     "{} redirects to a page below it, which may be the protected page itself: point [target.paths] auth-bypass-admin at the page it lands on",
                     path_of(t)?
@@ -1859,10 +1859,20 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// A redirect to a path with one of these is a way in, not the protected page.
-const SIGN_IN_WORDS: [&str; 8] = [
-    "login", "logon", "signin", "sign-in", "sign_in", "auth", "session", "sso",
-];
+/// Whether a path segment names a way in (`login.php`, `sign_in`, `sso`): a redirect there is not the protected
+/// page. Whole segments, so that `lessons` or `authors` are not one.
+fn is_sign_in_segment(segment: &str) -> bool {
+    let name = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .replace(['-', '_'], "")
+        .to_ascii_lowercase();
+    ["login", "logon", "signin"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        || ["auth", "oauth", "oauth2", "session", "sessions", "sso"].contains(&name.as_str())
+}
 
 /// The highest parent domain of `host` whose subdomains are all reflected with credentials (`reflects`), with the
 /// lookalike just outside it when that one is reflected too. `None` when no parent is allowed as a whole.
@@ -7961,6 +7971,39 @@ path_template = \"/r/{id}\"",
                 let why = not_run_why(&f);
                 assert!(why.contains("[target.paths]"), "{why}");
                 assert!(!why.contains("secret-tab"), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn runner_auth_bypass_reads_sign_in_pages_by_whole_segments_below_the_path() {
+        for (base, to, judged) in [
+            (None, "/admin/lessons", false),
+            (None, "/admin/authors", false),
+            (Some("/auth"), "/auth/admin/dashboard", false),
+            (Some("/session-app"), "/session-app/admin/dashboard", false),
+            (None, "/admin/login", true),
+            (None, "/admin/users/sign_in", true),
+            (None, "/admin/login.php", true),
+            (None, "/admin/session/new", true),
+        ] {
+            let fx = spawn(move |r| {
+                if r.path.ends_with("/admin") {
+                    reply(302, &[("Location", to)], "")
+                } else if r.path.trim_end_matches('/') == base.unwrap_or_default() {
+                    reply(200, &[], "home")
+                } else {
+                    reply(404, &[], "nf")
+                }
+            });
+            let mut t = target(format!("http://{}", fx.addr), None);
+            t.base_path = base.map(str::to_string);
+            let cat = catalog("auth_bypass_baseline", "GET", "path = \"/admin\"");
+            let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+            if judged {
+                assert!(f.evidence.starts_with("OK"), "{to}: {:?}", f.status);
+            } else {
+                assert!(not_run_why(&f).contains("[target.paths]"), "{to}");
             }
         }
     }
