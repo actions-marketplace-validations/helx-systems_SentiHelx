@@ -127,9 +127,9 @@ sentihelx scan <url> --format json --baseline before.json  # what is fixed, new 
 
 - **Read a JSON report in a browser**: open `report-viewer.html` (in the download, and in `tools/`) and drop the file on the page. It makes no network requests.
 - **Every flag, file and exit code**: [docs/cli.md](docs/cli.md). The JSON format: [docs/report-schema.md](docs/report-schema.md).
-- **CI**: [docs/ci.md](docs/ci.md) has the GitHub Action and complete GitHub Actions and GitLab CI workflows. If no check could run, `--fail-on` exits 5, so a job never passes without scanning.
+- **CI**: [docs/ci.md](docs/ci.md) has the GitHub Action and complete GitHub Actions and GitLab CI workflows. If no check at or above the severity you give to `--fail-on` could run, it exits 5, so a job does not pass without having looked.
 - **AI agents**: `sentihelx mcp` serves the checks over MCP. An agent can scan only the targets already in your file, and it cannot add one. The demo is not available there. See [docs/mcp.md](docs/mcp.md) for the setup and the one risk you should know about.
-- **LLM labels, optional**: `--llm claude` or `--llm ollama:<model>` labels each finding `confirmed`, `likely_fp` or `needs_review`, and never changes severity. See [docs/llm.md](docs/llm.md) for what is sent and how often the label was right.
+- **LLM labels, optional**: `--llm claude` or `--llm ollama:<model>` labels each finding `confirmed`, `likely_fp` or `needs_review`, and never changes severity. `claude` sends the masked evidence of each finding out of your computer, to Claude; `ollama` keeps it there. See [docs/llm.md](docs/llm.md) for what is sent and how often the label was right.
 
 ## The 12 checks
 

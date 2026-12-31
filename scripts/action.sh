@@ -19,15 +19,21 @@ case $INPUT_FORMAT in
 esac
 pinned=$(printf %s "${INPUT_SHA256:-}" | tr 'A-F' 'a-f')
 [[ -z $pinned || $pinned =~ ^[0-9a-f]{64}$ ]] || die "sha256 must be 64 hex characters"
+IFS=. read -r major minor patch <<< "$version"
 [[ -f $INPUT_TARGETS ]] || die "targets file not found. Commit a targets.toml that lists the url with owner = true (check out the repository first). The action never writes it: a person authorizes a target."
 
 case "$RUNNER_OS-$RUNNER_ARCH" in
   Linux-X64) target=x86_64-unknown-linux-gnu ext=tar.gz ;;
+  Linux-ARM64) target=aarch64-unknown-linux-gnu ext=tar.gz ;;
   macOS-ARM64) target=aarch64-apple-darwin ext=tar.gz ;;
   macOS-X64) target=x86_64-apple-darwin ext=tar.gz ;;
   Windows-X64) target=x86_64-pc-windows-msvc ext=zip ;;
   *) die "SentiHelx has no release binary for $RUNNER_OS $RUNNER_ARCH" ;;
 esac
+
+if [[ $target == aarch64-unknown-linux-gnu ]] && ! ((10#$major > 0 || 10#$minor > 6 || (10#$minor == 6 && 10#$patch >= 2))); then
+  die "SentiHelx $version has no Linux arm64 binary (0.6.1 and earlier do not): use a later version or an x64 runner"
+fi
 
 name="sentihelx-v$version-$target"
 archive="$name.$ext"
@@ -48,7 +54,6 @@ got=${got%% *}
 [[ $got == "$want" ]] || die "sha256 mismatch for $archive: expected $want, got $got"
 
 # Releases from 0.5.1 on carry a build attestation; unlike the .sha256, replacing the asset does not replace it.
-IFS=. read -r major minor patch <<< "$version"
 if ((10#$major > 0 || 10#$minor > 5 || (10#$minor == 5 && 10#$patch >= 1))); then
   GH_TOKEN=$token gh attestation verify "$archive" \
     --repo helx-systems/SentiHelx \

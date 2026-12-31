@@ -711,7 +711,7 @@ fn scan(args: &ScanArgs) -> Result<(), CliError> {
     confirm(args.yes, n)?;
     if backend.is_none() {
         eprintln!(
-            "No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."
+            "No LLM configured (it is optional): check each problem by hand. Add --llm claude or --llm ollama:<model> to label them."
         );
     }
 

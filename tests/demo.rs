@@ -1,6 +1,7 @@
 //! What the README promises about `sentihelx demo`, run for real, and that `scripts/demo_target.py` still gives the same.
 //! In CI Python and Node are mandatory; elsewhere a test without them passes without running (`--nocapture` says so).
 
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -165,19 +166,65 @@ fn readme_explains_messages_that_exist() {
     demo.server.kill().unwrap();
     demo.server.wait().unwrap();
     let refused = demo.run(&["scan", &demo.url, "--yes", "--only", "headers"]);
-    let printed = [unlisted, scanned, refused].map(|o| String::from_utf8(o.stderr).unwrap());
+    // A server that takes the connection and never answers.
+    let mute = TcpListener::bind("127.0.0.1:0").unwrap();
+    demo.url = format!("http://{}", mute.local_addr().unwrap());
+    demo.init();
+    let quick = ["--yes", "--only", "methods", "--timeout", "1"];
+    let hung = demo.run(&[&["scan", &demo.url], &quick[..]].concat());
+    let printed = [unlisted, scanned, refused, hung].map(|o| String::from_utf8(o.stderr).unwrap());
 
     let readme = read("README.md");
     let table = readme.split("| Message | What to do |\n|---|---|\n").nth(1);
     let table = table.unwrap().split("\n\n").next().unwrap();
     let quoted: Vec<&str> = table
         .lines()
-        .map(|row| row.split('`').nth(1).unwrap().split("...").next().unwrap())
+        .flat_map(|row| {
+            row.split(" | ")
+                .next()
+                .unwrap()
+                .split('`')
+                .skip(1)
+                .step_by(2)
+        })
+        .map(|quote| quote.split("...").next().unwrap())
         .collect();
-    assert_eq!(quoted.len(), 6, "{quoted:?}");
+    assert_eq!(quoted.len(), 7, "{quoted:?}");
     for message in quoted {
         let seen = printed.iter().any(|text| text.contains(message));
         assert!(seen, "nothing prints {message}: {printed:?}");
+    }
+}
+
+/// The example that says it is fixed is: the same addresses as in `demo::tests`, against the Python one.
+#[test]
+fn the_fixed_python_login_only_goes_to_its_own_pages() {
+    let Some(python) = found(&["python3", "python"]) else {
+        return;
+    };
+    let demo = Demo::start(python, true);
+    let goes_to = |next: &str| {
+        let mut stream = TcpStream::connect(demo.url.strip_prefix("http://").unwrap()).unwrap();
+        write!(stream, "GET /login?next={next} HTTP/1.0\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let location = answer.lines().find_map(|l| l.strip_prefix("Location: "));
+        location.unwrap_or_else(|| panic!("{answer}")).to_owned()
+    };
+    assert_eq!(goes_to("/account%3Ftab=1"), "/account?tab=1");
+    for other in [
+        "https://evil.example/",
+        "//evil.example/",
+        "///evil.example/",
+        "/%5Cevil.example/",
+        "/%09/evil.example/",
+        "/%0A/evil.example/",
+        "%5C%5Cevil.example/",
+        "javascript:alert(1)",
+        "evil.example",
+        "%20/account",
+    ] {
+        assert_eq!(goes_to(other), "/", "{other}");
     }
 }
 
@@ -188,9 +235,22 @@ fn the_demo_leaves_nothing_running_and_does_not_touch_targets_toml() {
     let dir = tempfile::tempdir().unwrap();
     let mine = dir.path().join("targets.toml");
     std::fs::write(&mine, "not even valid").unwrap();
-    let out = run_in(dir.path(), &["demo"]);
+    // Nothing that configures a scan reaches it either.
+    std::fs::write(dir.path().join("sentihelx.toml"), "not even valid").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sentihelx"))
+        .current_dir(dir.path())
+        .arg("demo")
+        .env("SENTIHELX_CATALOG", "missing.toml")
+        .env("SENTIHELX_TARGETS", "missing.toml")
+        .env("SENTIHELX_REPORT", "other.md")
+        .env("SENTIHELX_LLM_CMD", "missing-program")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     let seen = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{seen}");
+    assert!(seen.contains("Result: 12 problems"), "{seen}");
+    assert!(!dir.path().join("other.md").exists());
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "not even valid");
     let port = seen.split("http://127.0.0.1:").nth(1).unwrap();
     let port: String = port.chars().take_while(char::is_ascii_digit).collect();
