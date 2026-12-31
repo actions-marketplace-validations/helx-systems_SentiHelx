@@ -1,5 +1,6 @@
-//! Static guards for the `tools/report-viewer.html` viewer (self-contained, offline, no build).
-//! They read the file as text: they do not run JS (the state logic is self-checked with `?selftest`).
+//! Tests of the `tools/report-viewer.html` viewer (self-contained, offline, no build). What it shows is tested by using the
+//! page (`tests/viewer_page.mjs`, under Node). Only what a person cannot see is read from the file: the network, the
+//! Content-Security-Policy and the APIs that turn text into markup.
 
 use std::path::PathBuf;
 
@@ -11,6 +12,84 @@ fn viewer() -> String {
     let path = root().join("tools").join("report-viewer.html");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()))
+}
+
+/// The directives of the CSP, in order.
+fn csp(html: &str) -> Vec<(String, String)> {
+    let marker = "<meta http-equiv=\"Content-Security-Policy\" content=\"";
+    assert_eq!(html.matches(marker).count(), 1, "there must be one CSP");
+    let policy = &html[html.find(marker).unwrap() + marker.len()..];
+    policy[..policy.find('"').unwrap()]
+        .split(';')
+        .map(|d| d.trim().split_once(' ').unwrap())
+        .map(|(name, values)| (name.to_string(), values.to_string()))
+        .collect()
+}
+
+/// The whole policy, so that nothing can be added to it or dropped from it unseen.
+#[test]
+fn viewer_csp_allows_its_own_script_style_and_fonts_and_nothing_else() {
+    let html = viewer();
+    let pinned = |body: String| {
+        use sha2::{Digest, Sha256};
+        format!("'sha256-{}'", base64(&Sha256::digest(body.as_bytes())))
+    };
+    let expected = [
+        ("default-src", "'none'".to_string()),
+        ("script-src", pinned(element_body(&html, "script"))),
+        ("style-src", pinned(element_body(&html, "style"))),
+        ("font-src", "data:".to_string()),
+        ("connect-src", "'none'".to_string()),
+        ("base-uri", "'none'".to_string()),
+        ("form-action", "'none'".to_string()),
+    ]
+    .map(|(name, values)| (name.to_string(), values));
+    assert_eq!(
+        csp(&html),
+        expected,
+        "after editing the script or the style, copy the expected hash"
+    );
+    // The stylesheet hash is enough only without inline styles.
+    for needle in ["style=", "setAttribute('style'", ".style."] {
+        assert!(!html.contains(needle), "{needle} is not allowed");
+    }
+}
+
+#[test]
+fn viewer_loads_nothing_from_elsewhere() {
+    let html = viewer().to_lowercase();
+    // `//` also starts a comment: one that is quoted or in `url(` is an address without a scheme.
+    for needle in [
+        "http://", "https://", "ws://", "wss://", "\"//", "'//", "`//", "url(//", "url(\"//",
+    ] {
+        assert!(!html.contains(needle), "the viewer contains `{needle}`");
+    }
+    for api in [
+        "fetch(",
+        "xmlhttprequest",
+        "sendbeacon",
+        "websocket",
+        "eventsource",
+        "<link",
+        "<img",
+        "<iframe",
+        "@import",
+    ] {
+        assert!(!html.contains(api), "the viewer uses `{api}`");
+    }
+    for (at, _) in html.match_indices("url(") {
+        assert!(
+            html[at..].starts_with("url(data:font/woff2;base64,"),
+            "{}",
+            &html[at..at + 40]
+        );
+    }
+}
+
+#[test]
+fn viewer_stays_small() {
+    let len = viewer().len();
+    assert!(len <= 156 * 1024, "the viewer weighs {len} B (cap 156 KiB)");
 }
 
 #[test]
@@ -27,278 +106,6 @@ fn viewer_never_builds_html_from_strings_or_evals_code() {
     ];
     for needle in banned {
         assert!(!html.contains(needle), "the viewer contains `{needle}`");
-    }
-}
-
-#[test]
-fn viewer_has_csp_that_blocks_network() {
-    let html = viewer();
-    assert!(
-        html.contains("<meta http-equiv=\"Content-Security-Policy\""),
-        "CSP meta is missing"
-    );
-    assert!(
-        html.contains("connect-src 'none'"),
-        "the CSP must set connect-src 'none'"
-    );
-    assert!(
-        html.contains("default-src 'none'"),
-        "the CSP must start from default-src 'none'"
-    );
-}
-
-#[test]
-fn viewer_has_no_external_urls() {
-    let html = viewer();
-    for scheme in ["http://", "https://"] {
-        assert!(
-            !html.contains(scheme),
-            "the viewer contains a `{scheme}` URL"
-        );
-    }
-}
-
-#[test]
-fn viewer_stays_under_size_budget() {
-    let len = std::fs::metadata(root().join("tools").join("report-viewer.html"))
-        .expect("tools/report-viewer.html is missing")
-        .len();
-    assert!(len <= 400 * 1024, "the viewer weighs {len} B (cap 400 KiB)");
-}
-
-#[test]
-fn viewer_knows_the_report_schema_and_selftest() {
-    let html = viewer();
-    assert!(html.contains("sentihelx.report/1"));
-    assert!(
-        html.contains("stateOf"),
-        "the pure function stateOf is missing"
-    );
-    assert!(
-        html.contains("selftest"),
-        "the ?selftest self-check is missing"
-    );
-}
-
-#[test]
-fn viewer_font_families_avoid_default_faces() {
-    let html = viewer().to_lowercase();
-    let banned = [
-        "inter",
-        "roboto",
-        "geist",
-        "dm sans",
-        "space grotesk",
-        "plus jakarta",
-        "manrope",
-        "poppins",
-        "outfit",
-        "system-ui",
-    ];
-    let mut declarations = 0;
-    for (start, _) in html.match_indices("font-family") {
-        declarations += 1;
-        let rest = &html[start..];
-        let end = rest.find([';', '}']).unwrap_or(rest.len());
-        let decl = &rest[..end];
-        for name in banned {
-            // Whole word: `inter` must not trigger on `interface`.
-            let hit = decl.match_indices(name).any(|(i, _)| {
-                let before = decl[..i].chars().next_back();
-                let after = decl[i + name.len()..].chars().next();
-                !before.is_some_and(|c| c.is_alphanumeric())
-                    && !after.is_some_and(|c| c.is_alphanumeric())
-            });
-            assert!(!hit, "font-family uses the forbidden face `{name}`: {decl}");
-        }
-    }
-    assert!(declarations > 0, "the viewer declares no font-family");
-}
-
-#[test]
-fn viewer_fixtures_are_valid_reports() {
-    let dir = root().join("tests").join("fixtures").join("viewer");
-    for name in ["report-full.json", "report-clean.json"] {
-        let text = std::fs::read_to_string(dir.join(name)).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["schema"], "sentihelx.report/1", "{name}");
-        assert!(v["findings"].is_array(), "{name}");
-    }
-}
-
-#[test]
-fn viewer_data_face_is_not_the_broken_mono() {
-    // B612 Mono draws punctuation with gaps ("http: //127. 0. 0. 1: 8080"): data goes in Spline Sans Mono.
-    let html = viewer();
-    assert!(
-        !html.contains("B612 Mono"),
-        "B612 Mono must not be used for data"
-    );
-    assert!(html.contains("Spline Sans Mono"));
-}
-
-#[test]
-fn viewer_keeps_brand_and_buttons_on_one_line_and_detail_in_two_columns() {
-    let html = viewer();
-    assert!(html.contains(".brand,.btn{white-space:nowrap}"));
-    assert!(
-        html.contains("@media (min-width:720px)"),
-        "the detail needs its 2-column grid from 720 px"
-    );
-}
-
-#[test]
-fn viewer_headline_has_one_scale_for_every_state() {
-    let html = viewer();
-    assert!(
-        html.contains("--t-headline:clamp("),
-        "the single scale is missing"
-    );
-    assert!(
-        html.matches("var(--t-headline)").count() >= 2,
-        "verdict, empty and error must use the same scale"
-    );
-    assert!(
-        !html.contains(".headline.calm"),
-        "the clean state uses the same headline size as the findings state"
-    );
-}
-
-#[test]
-fn viewer_meter_is_the_system_language() {
-    let html = viewer();
-    assert!(
-        html.contains(".gauge.xl"),
-        "the large headline gauge is missing"
-    );
-    assert!(
-        html.contains(".gauge.off"),
-        "the muted no-severity variant is missing"
-    );
-    assert!(
-        html.contains("--t-number:clamp("),
-        "the headline number has its own scale"
-    );
-}
-
-#[test]
-fn viewer_header_meta_reads_as_label_and_value_rows() {
-    let html = viewer();
-    assert!(html.contains(".meta>div{display:grid;grid-template-columns:7rem minmax(0,1fr)"));
-}
-
-#[test]
-fn viewer_primary_group_outweighs_the_rest() {
-    let html = viewer();
-    assert!(html.contains(".group.action h2{"));
-    assert!(html.contains("min-height:56px"));
-    assert!(
-        html.contains("--sec:48px"),
-        "a single spacing rule between groups"
-    );
-}
-
-#[test]
-fn viewer_microcopy_hides_codes_and_tells_how_to_generate_a_report() {
-    let html = viewer();
-    assert!(html.contains("sentihelx scan URL --format json --report sentihelx-report.json"));
-    assert!(html.contains("writes sentihelx-report.json"));
-    assert!(html.contains("not in the baseline"));
-    assert!(
-        !html.contains("No LLM label (' + sanitize(f.source)"),
-        "the source code only goes in the detail"
-    );
-    assert!(html.contains("The triage returned no label"));
-}
-
-#[test]
-fn viewer_surfaces_have_distinct_hover_and_a_light_panel_step() {
-    let html = viewer();
-    assert!(html.contains(".btn:hover{background:var(--hover);border-color:var(--text)}"));
-    assert!(html.contains(".row>summary:hover{background:var(--hover)}"));
-    assert!(
-        html.contains("--panel:"),
-        "the detail panel has its own step"
-    );
-    assert!(html.contains(".detail .fixrow"));
-}
-
-#[test]
-fn viewer_light_mode_is_warm_paper_not_ice_blue() {
-    let html = viewer().to_lowercase();
-    assert!(
-        !html.contains("#edf7fa"),
-        "the light background is no longer ice blue"
-    );
-    assert!(
-        !html.contains("#964d09"),
-        "the light signal is no longer brown"
-    );
-}
-
-#[test]
-fn viewer_group_notes_are_short_and_the_closing_hides_the_long_detail() {
-    let html = viewer();
-    assert!(!html.contains("Vulnerable and not dismissed"));
-    assert!(html.contains("How it is computed"));
-}
-
-#[test]
-fn viewer_panels_stay_inside_the_column() {
-    let html = viewer();
-    assert!(
-        !html.contains("margin-inline:calc(-1*var(--i3))"),
-        "no panel sticks out past the column rules"
-    );
-}
-
-#[test]
-fn viewer_has_a_single_type_set_and_stays_small() {
-    // Closed decision: B612 + Barlow Condensed 600 + Spline Sans Mono. Set B no longer exists.
-    let html = viewer();
-    assert!(!html.contains("Source Serif"), "set B was deleted");
-    assert!(
-        !html.contains("data-type"),
-        "there is no data-type attribute anymore"
-    );
-    assert!(
-        !html.contains("get('type')"),
-        "there is no ?type parameter anymore"
-    );
-    let len = html.len();
-    // 140 KiB until 0.6.0 (issue keys and their comparison), 144 KiB until the panel of checks.
-    assert!(len <= 156 * 1024, "the viewer weighs {len} B (cap 156 KiB)");
-}
-
-#[test]
-fn viewer_does_not_repeat_the_cli_filler_as_justification() {
-    // Without an LLM, the CLI fills `rationale` with "triage unavailable: ..."; the viewer does not repeat it.
-    let html = viewer();
-    assert!(html.contains("'Rationale', e.isDegraded ? null : f.rationale"));
-}
-
-#[test]
-fn viewer_real_reports_follow_the_contract() {
-    // Reports generated by the binary against scripts/demo_target.py (with and without an LLM).
-    let dir = root().join("tests").join("fixtures").join("viewer");
-    for name in ["report-real.json", "report-real-no-llm.json"] {
-        let text = std::fs::read_to_string(dir.join(name)).unwrap();
-        assert!(!text.contains(":\\"), "{name} carries an absolute path");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["schema"], "sentihelx.report/1", "{name}");
-        assert!(v["generated_at"].is_string() && v["target"]["fingerprint"].is_string());
-        let findings = v["findings"].as_array().unwrap();
-        assert!(findings.len() >= 8, "{name}");
-        for f in findings {
-            assert!(
-                f["id"].as_str().unwrap().contains('#'),
-                "{name}: id without #N"
-            );
-            assert!(f["test_id"].is_string() && f["verdict"].is_string());
-            assert!(["ran", "not_run", "timed_out", "degraded"]
-                .contains(&f["status"].as_str().unwrap()));
-            assert!(f["vulnerable"].is_boolean());
-        }
     }
 }
 
@@ -322,100 +129,18 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Exact content of the only script element, with newlines normalized as the HTML parser does.
-fn script_body(html: &str) -> String {
+/// Exact content of the only `tag` element, with newlines normalized as the HTML parser does.
+fn element_body(html: &str, tag: &str) -> String {
     let html = html.replace("\r\n", "\n");
-    let start = html.find("<script>").expect("script is missing") + "<script>".len();
-    let end = html[start..]
-        .find("</script>")
-        .expect("</script> is missing")
-        + start;
-    html[start..end].to_string()
-}
-
-#[test]
-fn viewer_csp_pins_the_script_by_hash_and_drops_unsafe_inline_for_scripts() {
-    use sha2::{Digest, Sha256};
-    let html = viewer().replace("\r\n", "\n");
-    let expected = base64(&Sha256::digest(script_body(&html).as_bytes()));
-    let marker = "script-src 'sha256-";
-    let at = html.find(marker).unwrap_or_else(|| {
-        panic!("script-src must pin the script by hash; expected hash: sha256-{expected}")
-    });
-    let rest = &html[at + marker.len()..];
-    let got = &rest[..rest.find('\'').unwrap()];
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     assert_eq!(
-        got, expected,
-        "stale hash after editing the script; set script-src 'sha256-{expected}'"
-    );
-    let meta_start = html.find("Content-Security-Policy").unwrap();
-    let meta_end = html[meta_start..].find('>').unwrap() + meta_start;
-    let csp = &html[meta_start..meta_end];
-    let script_src = &csp[csp.find("script-src").unwrap()..];
-    let script_src = &script_src[..script_src.find(';').unwrap()];
-    assert!(!script_src.contains("unsafe-inline"), "{script_src}");
-    assert!(!csp.contains("img-src"), "there are no images: no img-src");
-}
-
-/// Exact content of the only style element, with newlines normalized as the HTML parser does.
-fn style_body(html: &str) -> String {
-    let html = html.replace("\r\n", "\n");
-    let start = html.find("<style>").expect("style is missing") + "<style>".len();
-    let end = html[start..].find("</style>").expect("</style> is missing") + start;
-    html[start..end].to_string()
-}
-
-#[test]
-fn viewer_csp_pins_the_style_by_hash_and_drops_unsafe_inline_for_styles() {
-    use sha2::{Digest, Sha256};
-    let html = viewer().replace("\r\n", "\n");
-    assert_eq!(
-        html.matches("<style").count(),
+        html.matches(&format!("<{tag}")).count(),
         1,
-        "there must be a single <style>"
+        "one <{tag}> only"
     );
-    let expected = base64(&Sha256::digest(style_body(&html).as_bytes()));
-    let meta_start = html.find("Content-Security-Policy").unwrap();
-    let meta_end = html[meta_start..].find('>').unwrap() + meta_start;
-    let csp = &html[meta_start..meta_end];
-    assert!(
-        !csp.contains("unsafe-inline"),
-        "the CSP does not allow unsafe-inline; style-src must be 'sha256-{expected}'"
-    );
-    let marker = "style-src 'sha256-";
-    let at = csp.find(marker).unwrap_or_else(|| {
-        panic!("style-src must pin the stylesheet by hash; expected hash: sha256-{expected}")
-    });
-    let rest = &csp[at + marker.len()..];
-    let got = &rest[..rest.find('\'').unwrap()];
-    assert_eq!(
-        got, expected,
-        "stale hash after editing the style; set style-src 'sha256-{expected}'"
-    );
-    // No inline styles or script-written styles: the stylesheet hash is enough.
-    for needle in ["style=", "setAttribute('style'", ".style."] {
-        assert!(!html.contains(needle), "{needle} is not allowed");
-    }
-}
-
-#[test]
-fn viewer_shows_optional_cwe_and_has_forced_colors_rules() {
-    let html = viewer();
-    assert!(html.contains("pair(null, 'CWE', f.cwe, true)"));
-    assert!(html.contains("@media (forced-colors:active)"));
-}
-
-/// #18: findings with `authenticated: true` carry a visible marker in the rows of every group.
-#[test]
-fn viewer_marks_findings_seen_through_the_credential() {
-    let html = viewer();
-    assert!(html.contains("function authNote(f)"));
-    // Every group, the clean one included, draws its checks with row().
-    assert!(
-        html.contains("authNote(f) ? el('span', 'why', authNote(f)) : null"),
-        "the rows do not show the marker"
-    );
-    assert!(html.contains("ul.append(row(x))"));
+    let start = html.find(&open).unwrap() + open.len();
+    let end = html[start..].find(&close).unwrap() + start;
+    html[start..end].to_string()
 }
 
 #[test]
@@ -446,18 +171,6 @@ fn viewer_blocks_dom_injection_and_navigation_apis() {
             "setAttribute({name}) is not allowed"
         );
     }
-}
-
-#[test]
-fn viewer_neutralizes_invisible_and_tag_characters() {
-    let html = viewer();
-    assert!(html.contains("\\u200b-\\u200f"));
-    assert!(html.contains("\\u2028\\u2029"));
-    assert!(html.contains("\\ufeff"));
-    assert!(html.contains("\\u00ad"));
-    assert!(html.contains("\\u2060"));
-    assert!(html.contains("\\u{e0000}-\\u{e007f}"));
-    assert!(html.contains("/gu"), "the class needs the u flag");
 }
 
 #[test]
@@ -533,108 +246,6 @@ fn viewer_script_runs_selftest_and_loads_every_fixture_under_node() {
         "{line}"
     );
     assert!(stdout.contains("fixtures: 5 OK"), "{stdout}");
-}
-
-#[test]
-fn viewer_closing_never_claims_safety_with_unfinished_tests() {
-    let html = viewer();
-    assert!(html.contains("not safe"));
-    assert!(html.contains("code 5"));
-    assert!(html.contains("function endText("));
-}
-
-#[test]
-fn viewer_empty_and_error_states_have_no_meter_and_share_one_command() {
-    let html = viewer();
-    let empty = &html[html.find("id=\"empty\"").unwrap()..];
-    let empty = &empty[..empty.find("</section>").unwrap()];
-    assert!(!empty.contains("gauge"), "the empty state has no gauge");
-    assert!(
-        !html.contains("box.append(gauge("),
-        "the error state has no gauge"
-    );
-    assert!(
-        html.matches("sentihelx scan URL --format json --report sentihelx-report.json")
-            .count()
-            >= 2
-    );
-}
-
-#[test]
-fn viewer_layout_has_stable_severity_grid_and_uniform_group_rules() {
-    let html = viewer();
-    assert!(html.contains("repeat(4,minmax(0,1fr))"));
-    assert!(
-        html.contains(".cleanbox>summary{") && html.contains("border-bottom:1px solid var(--rule)")
-    );
-    assert!(
-        html.contains("minmax(0,1fr);gap:var(--i4)}"),
-        "the detail value does not overflow"
-    );
-}
-
-#[test]
-fn viewer_a11y_labels_start_with_visible_text_and_focus_moves_to_the_headline() {
-    let html = viewer();
-    assert!(!html.contains("aria-label=\"Choose report JSON\""));
-    assert!(!html.contains("'Choose another report JSON'"));
-    assert!(html.contains("tabIndex = -1"));
-    assert!(html.contains("preventScroll"));
-}
-
-#[test]
-fn viewer_read_errors_are_not_confused_with_render_bugs() {
-    let html = viewer();
-    let read_fn = &html[html.find("async function readFile(").unwrap()..];
-    let read_fn = &read_fn[..read_fn.find("\nfunction wireInput").unwrap()];
-    assert!(
-        !read_fn.contains("showText(await"),
-        "painting cannot go inside the try"
-    );
-    assert!(read_fn.contains("console.error(e)"));
-}
-
-// ---------- layout and microcopy ----------
-
-#[test]
-fn viewer_command_block_scrolls_instead_of_wrapping() {
-    let html = viewer();
-    let at = html.find(".command{").expect(".command is missing");
-    let rule = &html[at..at + html[at..].find('}').unwrap()];
-    assert!(
-        rule.contains("white-space:nowrap") && rule.contains("overflow-x:auto"),
-        "{rule}"
-    );
-    assert!(
-        rule.contains("user-select:all"),
-        "it is copied whole with one click"
-    );
-}
-
-#[test]
-fn viewer_severity_row_cannot_outgrow_the_column() {
-    let html = viewer();
-    assert!(
-        !html.contains("max-content)"),
-        "the columns cannot be wider than the column"
-    );
-    assert!(html.contains(".dist li{") && html.contains("min-width:0"));
-}
-
-#[test]
-fn viewer_counts_use_the_same_words_as_the_closing_and_notes_name_the_real_cause() {
-    let html = viewer();
-    assert!(html.contains("finished without a verdict"));
-    assert!(html.contains("not run"));
-    assert!(html.contains("There was no LLM triage; review them by hand."));
-    assert!(html.contains("function reviewNote("));
-}
-
-#[test]
-fn viewer_detail_labels_are_not_tiny() {
-    let html = viewer();
-    assert!(html.contains(".detail dt{color:var(--muted);font-size:.8125rem"));
-    assert!(html.contains(".meta dt{color:var(--muted);font-size:.8125rem"));
 }
 
 // ---------- non-text keys and load races ----------
@@ -741,6 +352,85 @@ fn run_node(harness: &str, extra: &[PathBuf]) -> Option<String> {
     Some(stdout)
 }
 
+/// Runs one case of `tests/viewer_page.mjs`.
+fn use_page(case: &str) {
+    let harness = std::fs::read_to_string(root().join("tests").join("viewer_page.mjs")).unwrap();
+    let fixtures = root().join("tests").join("fixtures").join("viewer");
+    let Some(stdout) = run_node(&harness, &[fixtures, PathBuf::from(case)]) else {
+        return;
+    };
+    assert!(
+        stdout.starts_with(&format!("{case}: ")) && stdout.trim_end().ends_with(" checks OK"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn viewer_opens_a_chosen_or_dropped_report() {
+    use_page("loading");
+}
+
+#[test]
+fn viewer_says_why_a_file_did_not_open_and_recovers() {
+    use_page("errors");
+}
+
+#[test]
+fn viewer_headline_says_what_the_report_found_and_when() {
+    use_page("headline");
+}
+
+#[test]
+fn viewer_finding_shows_its_evidence_and_its_fix() {
+    use_page("finding");
+}
+
+#[test]
+fn viewer_lists_every_check_in_the_group_it_belongs_to() {
+    use_page("groups");
+}
+
+#[test]
+fn viewer_closing_counts_what_fail_on_would() {
+    use_page("closing");
+}
+
+#[test]
+fn viewer_compares_with_the_baseline() {
+    use_page("baseline");
+}
+
+#[test]
+fn viewer_shows_a_hostile_report_as_text() {
+    use_page("hostile");
+}
+
+/// The rules of the stylesheet that broke a screen before, or would without a test above noticing: Node has no
+/// layout. The rest of the looks is checked in a browser.
+#[test]
+fn viewer_styles_keep_what_a_past_bug_or_a_keyboard_needs() {
+    let css = element_body(&viewer(), "style");
+    let rule = |css: &str, selector: &str| -> String {
+        let at = css
+            .find(&format!("{selector}{{"))
+            .unwrap_or_else(|| panic!("{selector} is missing"));
+        css[at..at + css[at..].find('}').unwrap()].to_string()
+    };
+    // Without it, the empty, error and report screens show at once.
+    assert!(rule(&css, "[hidden]").contains("display:none!important"));
+    // The command made the page wider than a phone, and so did the row of severities.
+    assert!(rule(&css, ".command").contains("overflow-x:auto"));
+    assert!(!css.contains("max-content)"));
+    assert!(rule(&css, "\n:focus-visible").contains("outline:2px solid"));
+    // Forced colors drop backgrounds: the gauges looked empty.
+    let forced = &css[css.find("@media (forced-colors:active)").unwrap()..];
+    assert!(rule(
+        forced,
+        ".seg.l,.dist .seg.l,.action .seg.l,.review .seg.l,.fp .seg.l,.lamp.action.top .seg.l"
+    )
+    .contains("background:CanvasText"));
+}
+
 #[test]
 fn viewer_validation_never_throws_on_non_text_keys() {
     let Some(stdout) = run_node(HARNESS_KEYS, &[]) else {
@@ -760,8 +450,6 @@ fn viewer_stale_loads_never_overwrite_the_latest_one() {
     };
     assert!(!stdout.contains("FAIL"), "{stdout}");
     assert_eq!(stdout.matches("OK ").count(), 4, "{stdout}");
-    let html = viewer();
-    assert!(html.contains("++loadSeq") && html.contains("!== loadSeq"));
 }
 
 // ---------- issue keys ----------

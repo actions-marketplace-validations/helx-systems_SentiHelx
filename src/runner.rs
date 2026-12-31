@@ -5446,6 +5446,42 @@ mod tests {
         );
     }
 
+    /// The flag is global, so the scan that sets it runs in a process of its own: this same test, once more.
+    #[test]
+    fn runner_sends_nothing_after_ctrl_c_in_the_middle_of_a_check() {
+        const ALONE: &str = "SENTIHELX_TEST_CTRL_C";
+        if std::env::var_os(ALONE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("runner::tests::runner_sends_nothing_after_ctrl_c_in_the_middle_of_a_check")
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let seen = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && seen.contains("1 passed"),
+                "{seen}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let fx = spawn(move |r| {
+            log.lock().unwrap().push(r.path.clone());
+            if r.path == "/.env" {
+                crate::swap_interrupted();
+            }
+            reply(404, &[], "x")
+        });
+        let f = exposed(&fx);
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "/.env");
+        assert!(
+            matches!(&f.status, Status::NotRun(r) if r.contains("Ctrl+C")),
+            "{f:?}"
+        );
+    }
+
     const DS_STORE: &str = "\u{0}\u{0}\u{0}\u{1}Bud1\u{0}\u{0}secret-from-the-listing";
     const ZIP: &str = "PK\u{3}\u{4}private-content.sql";
 
@@ -5861,6 +5897,25 @@ http_requests_total{user=\"u-secret\"} 7
         let f = finish(t, 0, Err(Stop::NotRun("r".into())), log(), &[]);
         assert_eq!(f.status, Status::NotRun("r".into()));
         assert_eq!(f.evidence, "n1 | n2");
+    }
+
+    /// The reason of a check without a verdict is printed and written like its evidence.
+    #[test]
+    fn runner_finish_masks_a_credential_in_every_reason() {
+        let cat = catalog("exposed_files", "GET", "path = \"/\"");
+        let secrets = ["s3cr3t-value".to_owned()];
+        for stop in [Stop::NotRun, Stop::TimedOut, Stop::Degraded] {
+            let result = Err(stop("answered s3cr3t-value".into()));
+            let f = finish(&cat.tests[0], 0, result, Log::default(), &secrets);
+            let (Status::NotRun(r) | Status::TimedOut(r) | Status::Degraded(r)) = &f.status else {
+                panic!("{:?}", f.status);
+            };
+            assert!(
+                r.starts_with("answered ") && !r.contains("s3cr3t"),
+                "{:?}",
+                f.status
+            );
+        }
     }
 
     /// Raw server: sends the header with Content-Length 100 and only `partial`; then closes or hangs.
@@ -8359,6 +8414,15 @@ path_template = \"/r/{id}\"",
         let r = fetch_from(fx.addr, Duration::from_millis(500));
         assert_eq!(r, "TimedOut(reading the body timed out)");
         assert!(started.elapsed() < Duration::from_secs(2));
+        // Half a page is no verdict: the other half may say the opposite.
+        let t = target(format!("http://{}", fx.addr), None);
+        let cat = catalog("csp_script_unsafe_inline", "GET", "path = \"/\"");
+        let limit = Duration::from_millis(500);
+        let f = run_with_timeout(&cat, &t, fx.addr, NOW, limit, &mut |_| {}).remove(0);
+        assert_eq!(
+            f.status,
+            Status::TimedOut("reading the body timed out".into())
+        );
         // What did arrive of an exposed file is still read.
         let fx = raw_site(|path, s| {
             if path == "/backup.zip" {
