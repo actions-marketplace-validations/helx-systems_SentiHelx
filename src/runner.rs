@@ -271,16 +271,15 @@ fn secrets(target: &Target) -> Vec<String> {
             .map(|(_, plain)| plain)
             .collect();
         forms.extend(decoded);
+        // Letter case is not listed: `pre_scrub` ignores it.
         for form in forms.clone() {
             let encoded = percent_encode(&form);
-            // Some servers re-encode with lowercase hex digits (`%2f`); only the escapes change, never the secret's letters.
-            let lower = lower_escapes(&encoded);
-            if lower != encoded {
-                forms.push(lower.replace("%20", "+"));
-                forms.push(lower);
-            }
-            forms.push(encoded.replace("%20", "+"));
+            let plus = encoded.replace("%20", "+");
+            forms.push(percent_encode(&plus));
+            forms.push(percent_encode(&encoded));
+            forms.push(plus);
             forms.push(encoded);
+            forms.extend(html_escapes(&form));
             let j_esc = json_escape(&form);
             if j_esc != form {
                 forms.push(j_esc.clone());
@@ -322,25 +321,22 @@ fn percent_encode(s: &str) -> String {
     })
 }
 
-/// `s` with the two hex digits of every `%XX` escape lowercased. It only receives `percent_encode` output, where a
-/// `%` always starts an escape (a literal one is `%25`).
-fn lower_escapes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut left = 0u8;
-    for c in s.chars() {
-        out.push(if left > 0 { c.to_ascii_lowercase() } else { c });
-        left = if c == '%' { 2 } else { left.saturating_sub(1) };
-    }
-    out
+/// `s` as HTML escapers write it: `&`, `<` and `>` always; each quote either as is or as an entity.
+fn html_escapes(s: &str) -> impl Iterator<Item = String> {
+    let text = s
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    ["\"", "&quot;"].into_iter().flat_map(move |double| {
+        let text = text.replace('"', double);
+        ["'", "&#39;", "&#x27;"].map(|single| text.replace('\'', single))
+    })
 }
 
 /// Last barrier: even if the target repeats a credential in plain text, it does not reach the Finding.
 fn scrub(text: &str, secrets: &[String]) -> String {
-    let mut out = redact::strip_ansi(text);
-    for s in secrets {
-        out = out.replace(s.as_str(), MASK);
-    }
-    out
+    let out = redact::strip_ansi(text);
+    pre_scrub(&out, secrets)
 }
 
 /// Replaces the declared credentials in raw text. It runs before the heuristic masking: that one can
@@ -349,7 +345,25 @@ fn scrub(text: &str, secrets: &[String]) -> String {
 fn pre_scrub(text: &str, secrets: &[String]) -> String {
     secrets
         .iter()
-        .fold(text.to_owned(), |out, s| out.replace(s.as_str(), MASK))
+        .fold(text.to_owned(), |out, s| mask_any_case(out, s))
+}
+
+/// `text` with every occurrence of `secret` masked, ignoring ASCII case: a target may echo it recased.
+fn mask_any_case(text: String, secret: &str) -> String {
+    // ASCII lowercasing keeps every byte position, so matches in the copy are cut from the original.
+    let (low, needle) = (text.to_ascii_lowercase(), secret.to_ascii_lowercase());
+    let mut out = String::new();
+    let mut end = 0;
+    for (at, found) in low.match_indices(&needle) {
+        out.push_str(&text[end..at]);
+        out.push_str(MASK);
+        end = at + found.len();
+    }
+    if end == 0 {
+        return text;
+    }
+    out.push_str(&text[end..]);
+    out
 }
 
 fn finish(
@@ -1731,7 +1745,7 @@ impl<'a> Ctx<'a> {
             ("/actuator/env", "\"propertySources\""),
             ("/openapi.json", "\"openapi\""),
             ("/swagger.json", "\"swagger\""),
-            ("/api-docs", "\"openapi\" o \"swagger\""),
+            ("/api-docs", "\"openapi\" or \"swagger\""),
             ("/metrics", "# HELP"),
             ("/server-status", "Apache Server Status"),
         ] {
@@ -5693,12 +5707,8 @@ http_requests_total{user=\"u-secret\"} 7
         ] {
             assert_eq!(scrubbed(&t, reflected), "q=[REDACTED]", "{reflected}");
         }
-        // The letters of the secret keep their case: a lowercased token is not the secret.
-        assert_eq!(
-            scrubbed(&t, "q=tok%2fabcdef%3dxyz%201"),
-            "q=tok%2fabcdef%3dxyz%201"
-        );
-        assert_eq!(lower_escapes("a%2Fb%3D%C3%B1"), "a%2fb%3d%c3%b1");
+        // A target may recase what it echoes, so the letters do not have to match either.
+        assert_eq!(scrubbed(&t, "q=tok%2fabcdef%3dxyz%201"), "q=[REDACTED]");
     }
 
     #[test]
@@ -5710,8 +5720,8 @@ http_requests_total{user=\"u-secret\"} 7
         assert_eq!(
             secrets(&t),
             vec![
+                "session%253Dabc123XYZ".to_owned(),
                 "session%3Dabc123XYZ".to_owned(),
-                "session%3dabc123XYZ".to_owned(),
                 "session=abc123XYZ".to_owned(),
                 "abc123XYZ".to_owned(),
             ]
@@ -7984,6 +7994,28 @@ path_template = \"/r/{id}\"",
             "{:?}",
             f.partial
         );
+    }
+
+    #[test]
+    fn runner_declared_values_are_masked_in_any_case_double_encoded_or_as_html() {
+        let t = auth_of(
+            "Tok/abc&<\"Def'> 1",
+            (IdentityType::Bearer, "other-value-12345"),
+        );
+        for reflected in [
+            "TOK/ABC&<\"DEF'> 1",
+            "tok%252Fabc%2526%253C%2522Def%2527%253E%25201",
+            "tok%252fabc%2526%253c%2522def%2527%253e%2b1",
+            "Tok/abc&amp;&lt;&quot;Def&#39;&gt; 1",
+            "Tok/abc&amp;&lt;&quot;Def&#x27;&gt; 1",
+            "Tok/abc&amp;&lt;\"Def'&gt; 1",
+        ] {
+            assert_eq!(
+                scrubbed(&t, &format!("q={reflected};")),
+                "q=[REDACTED];",
+                "{reflected}"
+            );
+        }
     }
 
     #[test]

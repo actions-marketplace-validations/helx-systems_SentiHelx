@@ -37,6 +37,9 @@ A CI job that is green today can turn red:
 - `--report` cannot replace `targets.toml`, the catalog, `sentihelx.toml`, `--config` or a `ca_file`.
 - A report that cannot be written is found before the requests, and with several formats one that fails does not stop the others.
 - A baseline saved with a UTF-8 byte order mark is accepted.
+- Reports and the LLM prompt mask more forms of the values declared in `targets.toml`.
+- `ticket` and `SAMLResponse` in URLs and Google API keys (`AIza`) are masked.
+- Wording of an `exposed-files` marker and of the `follow_redirects` error.
 - `exposed-files` no longer says `OK` for a file that comes with a `Content-Encoding`, or `VULNERABLE` for a page that repeats the path it was asked.
 
 - The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.

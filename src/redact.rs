@@ -67,13 +67,16 @@ fn is_sensitive(name: &str) -> bool {
             .any(|seg| SEGMENTS.contains(&seg))
 }
 
-/// In URL pairs, `code` (exact name) is also sensitive.
+/// In URL pairs, `code`, `sig`, `ticket` and `SAMLResponse` (exact names) are also sensitive.
 fn is_url_sensitive(name: &str) -> bool {
     let decoded = pct_decode(name);
     // `sig` is the signature of an Azure SAS URL.
     is_sensitive(name)
         || decoded.eq_ignore_ascii_case("code")
         || decoded.eq_ignore_ascii_case("sig")
+        // CAS service tickets and SAML assertions travel in `Location`.
+        || decoded.eq_ignore_ascii_case("ticket")
+        || decoded.eq_ignore_ascii_case("SAMLResponse")
 }
 
 pub fn redact_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
@@ -402,6 +405,7 @@ const PREFIXED: &[(&[u8], &[u8], usize)] = &[
     (b"sk_org_live_", b"", 24),
     (b"sk_org_test_", b"", 24),
     (b"sk-ant-", b"_-", 40),
+    (b"AIza", b"_-", 35),
 ];
 
 /// Length of a `PREFIXED` token at the start of `b`, prefix included. Under the minimum there is no match.
@@ -611,7 +615,7 @@ fn labeled(b: &[u8], before: &[u8]) -> Option<(usize, usize)> {
 /// `-----BEGIN ... PRIVATE KEY-----` blocks; vendor tokens by prefix (`PREFIXED`): GitHub (`ghp_`,
 /// `gho_`, `ghu_`, `ghr_`, `ghs_`, `github_pat_`), GitLab (`glpat-`) and Slack (`xoxb-`, `xoxp-`,
 /// `xapp-`), Stripe (`sk_live_`, `rk_live_`, `sk_test_`, `rk_test_`, `sk_org_live_`, `sk_org_test_`)
-/// and Anthropic (`sk-ant-`); and the value of `cookie:` and of `key=value` (`KV_KEYS` list). Manual matchers, without
+/// Anthropic (`sk-ant-`) and Google API keys (`AIza`); and the value of `cookie:` and of `key=value` (`KV_KEYS` list). Manual matchers, without
 /// the `regex` crate. Best effort: an opaque token without prefix or loose hex/base64 passes intact.
 pub(crate) fn mask_secrets(text: &str) -> String {
     scan_secrets(&redact_urls(text))
@@ -1483,6 +1487,21 @@ after the key",
             "C".repeat(8)
         );
         assert_eq!(mask_secrets(&format!("k {key} e")), format!("k {MASK} e"));
+    }
+
+    #[test]
+    fn mask_secrets_google_api_keys_and_single_sign_on_parameters() {
+        assert_prefixed_family("AIza", "_-", 35);
+    }
+
+    #[test]
+    fn mask_secrets_single_sign_on_parameters() {
+        for name in ["ticket", "SAMLResponse"] {
+            assert_eq!(
+                mask_secrets(&format!("https://a.example/cb?{name}=ST-1-abc&page=2")),
+                format!("https://a.example/cb?{name}={MASK}&page=2")
+            );
+        }
     }
 
     #[test]

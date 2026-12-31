@@ -413,7 +413,7 @@ impl fmt::Display for ConfigError {
             ),
             Self::FollowRedirectsNotAllowed { url } => write!(
                 f,
-                "target {}: follow_redirects = true is not allowed in V0.1 (redirects are never followed). Fix: remove follow_redirects from that [[target]]",
+                "target {}: follow_redirects = true is not allowed (redirects are never followed). Fix: remove follow_redirects from that [[target]]",
                 redact_urls(url)
             ),
             Self::PrivateAddress(ip) => write!(
