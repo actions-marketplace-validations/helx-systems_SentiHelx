@@ -9,7 +9,9 @@ repository = "https://github.com/helx-systems/SentiHelx"
 readme = "README.md"
 keywords = ["security", "scanner", "mcp", "headers", "cors"]
 categories = ["command-line-utilities", "web-programming"]
-exclude = ["targets.toml", "expected.toml", "/target", "/.github", "/action.yml", "/scripts/action.sh"]
+# A list of what ships, so a new file in the repository stays out until it is named here. The tests are left out:
+# their TLS fixtures hold a private key, and a published version can never be deleted.
+include = ["/src/", "/catalog.toml", "/targets.example.toml", "/tools/report-viewer.html", "/docs/", "/README.md", "/CHANGELOG.md", "/SECURITY.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
 # The release assets are named sentihelx-v<version>-<target> and hold a folder of the same name.
 [package.metadata.binstall]
