@@ -125,10 +125,9 @@ pub fn result_line(findings: &[Finding]) -> String {
 /// The rationale of every finding when no LLM was asked for (`LlmError::NotConfigured`).
 const NO_LLM: &str = "triage unavailable: no LLM configured";
 
-/// Without an LLM every finding is `needs_review`, which says nothing. One that was asked and failed is said where there is
-/// something to review.
+/// Without an LLM every finding is `needs_review`, which says nothing. One that was asked and failed is always said.
 fn shows_label(f: &Finding, v: &Verdict) -> bool {
-    v.source != Source::LlmUnavailable || (is_vulnerable_ran(f) && v.rationale != NO_LLM)
+    v.source != Source::LlmUnavailable || (f.status == Status::Ran && v.rationale != NO_LLM)
 }
 
 /// The problems and what each one means, worst first: where a reader starts.
@@ -1297,18 +1296,20 @@ mod tests {
             let out = render_report(&findings, &verdicts);
             (
                 out.matches("- Label: needs_review").count(),
-                out.contains("Warning: 1 verdict(s) do not come from the LLM"),
+                out.split_once("> Warning: ")
+                    .map(|(_, warning)| warning.split(' ').next().unwrap().to_owned()),
             )
         };
-        assert_eq!(labels(Source::LlmUnavailable, NO_LLM), (0, false));
-        // Asked and failed: that is worth a warning.
+        let warns_of = |n: usize| Some(n.to_string());
+        assert_eq!(labels(Source::LlmUnavailable, NO_LLM), (0, None));
+        // Asked and failed: worth a warning also on a check that came out OK.
         let failed = "triage unavailable: exit 3";
-        assert_eq!(labels(Source::LlmUnavailable, failed), (1, true));
-        assert_eq!(labels(Source::Llm, ""), (3, false));
+        assert_eq!(labels(Source::LlmUnavailable, failed), (2, warns_of(2)));
+        assert_eq!(labels(Source::Llm, ""), (3, None));
         // A label that the LLM left out is worth saying on any finding.
         assert_eq!(
             labels(Source::Degraded(DegradedReason::Missing), ""),
-            (3, false)
+            (3, warns_of(3))
         );
     }
 

@@ -665,7 +665,7 @@ fn no_llm_configured_runs_scan_with_explicit_notice() {
     assert_eq!(code(&o), 0, "{}", err(&o));
     // The default for a new user is a plain notice, not a failure; it names only the visible flags.
     assert!(
-        err(&o).contains("No LLM configured: findings stay as needs_review. Add --llm claude or --llm ollama:<model> to label them."),
+        err(&o).contains("No LLM configured (it is optional): check each problem by hand. Add --llm claude or --llm ollama:<model> to label them."),
         "{}",
         err(&o)
     );
@@ -4902,6 +4902,9 @@ fn several_targets_without_a_terminal_and_without_yes_ask_once_and_send_nothing(
     assert_eq!(code(&o), 2, "{}", err(&o));
     // Both plans came first, then the single refusal.
     assert_eq!(err(&o).matches("\nTarget: ").count(), 2, "{}", err(&o));
+    let (plans, _) = err(&o).split_once("no interactive terminal").unwrap();
+    let pinned = "IP pinned for the whole run: 127.0.0.1\n";
+    assert_eq!(plans.matches(pinned).count(), 2, "{plans}");
     assert_eq!(
         err(&o).matches("no interactive terminal").count(),
         1,

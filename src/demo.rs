@@ -39,6 +39,18 @@ fn serve(mut stream: &TcpStream, fixed: bool) -> std::io::Result<()> {
 
 type Answer = (u16, Vec<(&'static str, String)>, String);
 
+/// `next` if it is a page of this site, else `/`. The parser decides, as the browser will: it is the one that knows that
+/// `/\t/host` and `/\\host` are other sites.
+fn own_page(site: &Url, next: &str) -> String {
+    match site.join(next) {
+        Ok(to) if next.starts_with('/') && to.origin() == site.origin() => {
+            let query = to.query().map_or(String::new(), |q| format!("?{q}"));
+            format!("{}{query}", to.path())
+        }
+        _ => "/".to_owned(),
+    }
+}
+
 /// The answer to the request whose line and headers are `head`.
 fn respond(head: &str, fixed: bool) -> Answer {
     let mut words = head.split(' ');
@@ -107,9 +119,8 @@ fn respond(head: &str, fixed: bool) -> Answer {
                 .iter()
                 .find_map(|name| url.query_pairs().find(|(n, _)| n == name))
                 .map_or("/".to_owned(), |(_, value)| value.into_owned());
-            let local = next.starts_with('/') && !next.starts_with("//") && !next.contains('\\');
-            let next = if fixed && !local { "/" } else { &next };
-            (302, vec![("Location", next.to_owned())], String::new())
+            let next = if fixed { own_page(&url, &next) } else { next };
+            (302, vec![("Location", next)], String::new())
         }
         ("GET", "/") => {
             let headers = if fixed {
@@ -136,5 +147,39 @@ fn respond(head: &str, fixed: bool) -> Answer {
         }
         ("GET", _) => page(404, "Not Found"),
         _ => page(405, "Method Not Allowed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fixed_login_only_goes_to_its_own_pages() {
+        let goes_to = |next: &str| {
+            let mut url = Url::parse("http://demo/login").unwrap();
+            url.query_pairs_mut().append_pair("next", next);
+            let query = url.query().unwrap();
+            let (status, headers, _) =
+                respond(&format!("GET /login?{query} HTTP/1.1\r\n\r\n"), true);
+            assert_eq!((status, headers[0].0), (302, "Location"));
+            headers[0].1.clone()
+        };
+        assert_eq!(goes_to("/account?tab=1"), "/account?tab=1");
+        for other in [
+            "https://evil.example/",
+            "http://evil.example/",
+            "//evil.example/",
+            "///evil.example/",
+            "/\\evil.example/",
+            "/\t/evil.example/",
+            "/\n/evil.example/",
+            "\\\\evil.example/",
+            "javascript:alert(1)",
+            "evil.example",
+            " /account",
+        ] {
+            assert_eq!(goes_to(other), "/", "{other:?}");
+        }
     }
 }
