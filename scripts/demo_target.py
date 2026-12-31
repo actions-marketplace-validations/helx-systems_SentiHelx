@@ -44,9 +44,8 @@ def make_handler(fixed: bool):
                     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
                 )
 
-        def do_OPTIONS(self):
+        def send_cors_headers(self):
             origin = self.headers.get("Origin", "")
-            self.send_response(200)
             if fixed:
                 # Does not reflect a malicious origin or credentials
                 self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:3000")
@@ -55,6 +54,10 @@ def make_handler(fixed: bool):
                 if origin:
                     self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Access-Control-Allow-Credentials", "true")
+
+        def do_OPTIONS(self):
+            self.send_response(200)
+            self.send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
             # What the server announces (methods-allow-dangerous reads Allow, never the CORS header above)
             if fixed:
@@ -145,6 +148,15 @@ def make_handler(fixed: bool):
                     self.wfile.write(
                         f'{{"resource_id": "{resource_id}", "owner": "bob", "secret_data": "leak"}}'.encode()
                     )
+                return
+
+            # Any other API route answers with the CORS rule of its preflight (cors-reflected-credentials reads both)
+            if path.startswith("/api/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(b'{"status": "ok"}')
                 return
 
             # 4. Open redirect (open-redirect-param). /login sends the visitor to next, redirect or return_to;
