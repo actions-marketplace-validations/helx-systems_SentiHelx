@@ -10,6 +10,24 @@ A CI job that is green today can turn red:
 
 - A 500 on the whole site makes a check `degraded`, where it was `not_run`. With `--fail-on` that exits 5 at or above the threshold, even if the 500 started halfway through the scan and other checks had finished. Scan again once the app answers.
 
+A script that reads the terminal output needs a look: without an LLM the last line counts problems (`Result: 10 problems (...)`) and no longer labels, and the reasons of `not_run` are longer. They start with the same words.
+
+### Added
+
+- `sentihelx demo` scans a small website with deliberate flaws that runs inside the command: no Python, clone or `targets.toml` needed. `--fixed` shows a clean result.
+- Each problem says why it matters, in plain words: `Why it matters` in the Markdown report, the viewer and SARIF, and `impact` in the JSON report (`sentihelx.report/1` only gains the key).
+
+### Changed
+
+- The Markdown report starts with the problems, worst first. It used to say `Findings: 12` with nothing wrong. Without an LLM, checks with no problem no longer carry the label `needs_review`.
+- The suggested fixes say where to make the change. The texts that the LLM reads, the checks and their verdicts are the same.
+- A refused connection, a target that is not listed, a missing second identity and a method that is not allowed say what to do next.
+- The README goes from installing to a first report to your own site. The details moved to `docs/`, and the LLM figures to `docs/llm.md`, with a note that they are older than the current checks.
+
+### Fixed
+
+- `http://localhost:<port>` works when the app listens on only one of `::1` and `127.0.0.1`. Every check failed when the first one was the other.
+
 ## [0.6.1] - 2026-12-31
 
 ### Upgrading from 0.6.0
