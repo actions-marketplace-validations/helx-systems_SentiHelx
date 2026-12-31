@@ -255,7 +255,7 @@ impl Sentihelx {
     }
 
     #[tool(
-        description = "Show what scan would run against an operator-listed target (resolved IP, fingerprint, checks) without sending any request to it.",
+        description = "Show what scan would run against an operator-listed target (resolved IP, fingerprint, checks) without sending any request to it. For a name of this computer such as localhost it opens a connection, with nothing sent on it, to find the address where the app listens.",
         // plan resolves the target's DNS name: open world, but it sends no request to the target.
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = true)
     )]

@@ -167,8 +167,11 @@ def make_handler(fixed: bool):
                 dest = next((query[k][0] for k in ("next", "redirect", "return_to") if k in query), "/")
                 if path == "/bounce":
                     dest = "/landing?from=" + dest
-                elif fixed and not (dest.startswith("/") and not dest.startswith("//") and "\\" not in dest):
-                    dest = "/"
+                elif fixed:
+                    # What the parser changes (a tab, a line break) or a browser reads as a slash is no plain path.
+                    read = urllib.parse.urlsplit(dest.replace("\\", "/")).geturl()
+                    if not dest.startswith("/") or dest.startswith("//") or read != dest:
+                        dest = "/"
                 self.send_response(302)
                 self.send_header("Location", dest)
                 self.end_headers()

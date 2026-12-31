@@ -150,15 +150,24 @@ pub fn resolve_target(target: &Target) -> Result<SocketAddr, RunnerError> {
                 detail: e.to_string(),
             })?
             .collect();
-        let first = *addrs
-            .first()
-            .ok_or_else(|| RunnerError::NoAddress(host.to_string()))?;
-        // Before the probe: without `allow_private` nothing connects, not even to this computer.
-        config::check_target_ip(first.ip(), target.allow_private)?;
-        listening_loopback(&addrs).unwrap_or(first)
+        pick_address(&addrs, target.allow_private)?
+            .ok_or_else(|| RunnerError::NoAddress(host.to_string()))?
     };
     config::check_target_ip(addr.ip(), target.allow_private)?;
     Ok(addr)
+}
+
+/// The first address, or the one of this computer where the app listens; `None` without addresses.
+fn pick_address(
+    addrs: &[SocketAddr],
+    allow_private: bool,
+) -> Result<Option<SocketAddr>, config::ConfigError> {
+    let Some(&first) = addrs.first() else {
+        return Ok(None);
+    };
+    // Before the probe: without `allow_private` nothing connects, not even to this computer.
+    config::check_target_ip(first.ip(), allow_private)?;
+    Ok(Some(listening_loopback(addrs).unwrap_or(first)))
 }
 
 /// The first of several addresses of this computer that accepts a connection; `None` for any other host.
@@ -6758,12 +6767,10 @@ http_requests_total{user=\"u-secret\"} 7
         // One address out of this computer is enough to connect to none.
         let public: SocketAddr = format!("192.0.2.1:{}", v4.port()).parse().unwrap();
         assert_eq!(listening_loopback(&[v4, public]), None);
-        let t = Target {
-            allow_private: false,
-            ..target(format!("http://localhost:{}", v4.port()), None)
-        };
-        assert!(matches!(resolve_target(&t), Err(RunnerError::Config(_))));
+        let v6: SocketAddr = format!("[::1]:{}", v4.port()).parse().unwrap();
+        assert!(pick_address(&[v6, v4], false).is_err());
         assert!(app.accept().is_err(), "it connected");
+        assert_eq!(pick_address(&[v6, v4], true).unwrap(), Some(v4));
     }
 
     #[test]
