@@ -658,10 +658,17 @@ fn csp_any_source<'a>(values: &[&'a str]) -> Option<&'a str> {
         return None;
     }
     values.iter().copied().find(|v| {
-        ["*", "http:", "https:", "data:"]
-            .iter()
-            .any(|any| v.eq_ignore_ascii_case(any))
+        csp_any_host(v)
+            || ["http:", "https:", "data:"]
+                .iter()
+                .any(|any| v.eq_ignore_ascii_case(any))
     })
+}
+
+/// Whether the host of a source is `*`, whatever scheme, port or path it spells (`https://*:443`).
+fn csp_any_host(source: &str) -> bool {
+    let rest = source.split_once("://").map_or(source, |(_, rest)| rest);
+    rest.split([':', '/']).next() == Some("*")
 }
 
 /// Does this directive allow `kind`? A valid nonce/hash overrides `'unsafe-inline'` (CSP3), also in
@@ -807,20 +814,13 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `r`, the answer to `path`, redirects to the same path plus `/`.
-    fn adds_slash(&self, path: &str, r: &Resp) -> bool {
-        let (Ok(sent), Some(location), true) = (
-            self.target.request_path(path),
-            r.header("location"),
-            r.is_redirect(),
-        ) else {
-            return false;
-        };
-        Url::parse(&format!("{}{sent}", self.origin)).is_ok_and(|from| {
-            from.join(location).is_ok_and(|to| {
-                to.origin() == from.origin() && to.path() == format!("{}/", from.path())
-            })
-        })
+    /// The path sent for `path` and the one `r`, its answer, redirects to on the same origin.
+    fn local_redirect(&self, path: &str, r: &Resp) -> Option<(String, String)> {
+        let sent = self.target.request_path(path).ok()?;
+        let location = r.header("location").filter(|_| r.is_redirect())?;
+        let from = Url::parse(&format!("{}{sent}", self.origin)).ok()?;
+        let to = from.join(location).ok()?;
+        (to.origin() == from.origin()).then(|| (from.path().to_string(), to.path().to_string()))
     }
 
     /// An error status that a second, unrelated page answers too is the whole site's answer (an access wall, a
@@ -1076,9 +1076,7 @@ impl<'a> Ctx<'a> {
         let mut suffix_method = t.method.as_str();
         // What a later failure left unasked. A failure before any finding stops the check.
         let mut unanswered: Vec<String> = Vec::new();
-        let own = ask(log, &t.method, &self.origin)?;
-        let mut preflight_cors = own.header("access-control-allow-origin").is_some();
-        let mut last = own;
+        let mut last = ask(log, &t.method, &self.origin)?;
         for &(key, origin) in &foreign {
             last = match ask(log, &t.method, origin) {
                 Ok(r) => r,
@@ -1089,7 +1087,6 @@ impl<'a> Ctx<'a> {
                 }
                 Err(stop) => return Err(stop),
             };
-            preflight_cors |= last.header("access-control-allow-origin").is_some();
             if reflects_with_credentials(&last, origin) {
                 found.push((key, origin));
             }
@@ -1104,15 +1101,19 @@ impl<'a> Ctx<'a> {
                 self.site_wide(log, path, last.status, origin)?;
             }
         }
-        // Some servers answer CORS only on the request itself (nginx `add_header`, Express routes).
-        if found.is_empty() && !preflight_cors {
+        // A server can answer the preflight from one rule and the request itself from another (nginx `add_header`,
+        // Express routes, a gateway with a fixed OPTIONS answer): only the GET tells what the response reflects.
+        if found.is_empty() {
             if !config::method_allowed(self.target, "GET") {
                 return Err(Stop::NotRun(
-                    "no preflight answered with CORS headers and GET is not in allowed_methods: allow it so the response itself can be read".into(),
+                    "no preflight reflected a foreign origin and GET is not in allowed_methods: allow it so the response itself can be read".into(),
                 ));
             }
             suffix_method = "GET";
             let mut route_exists = false;
+            // The status of a GET that was an error and still carried CORS headers.
+            let mut error = None;
+            let has_cors = |r: &Resp| r.header("access-control-allow-origin").is_some();
             for &(key, origin) in &foreign {
                 let r = match ask(log, "GET", origin) {
                     Ok(r) => r,
@@ -1128,16 +1129,28 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 // Either there is no such route, or it refuses foreign origins: the own origin tells.
-                if found.is_empty() && !r.is_2xx() && !route_exists {
-                    let own = ask(log, "GET", &self.origin)?;
-                    if !own.is_2xx() {
-                        return Err(Stop::NotRun(format!(
-                            "no preflight answered with CORS headers and GET {path} answered {}: point [target.paths] cors-reflected-credentials at an existing API route",
-                            own.status
-                        )));
+                if found.is_empty() && !r.is_2xx() {
+                    if has_cors(&r) {
+                        error = Some(r.status);
+                    } else if !route_exists {
+                        let own = ask(log, "GET", &self.origin)?;
+                        if !own.is_2xx() {
+                            if !has_cors(&own) {
+                                return Err(Stop::NotRun(format!(
+                                    "no preflight reflected a foreign origin and GET {path} answered {}: point [target.paths] cors-reflected-credentials at an existing API route",
+                                    own.status
+                                )));
+                            }
+                            error = Some(own.status);
+                        }
                     }
                 }
                 route_exists = true;
+            }
+            // A wall can add CORS headers to its own error: the route answers only if the rest of the site differs.
+            if let Some(status) = error.filter(|status| found.is_empty() && *status >= 400) {
+                let origin = vec![("Origin".into(), self.origin.clone())];
+                self.site_wide(log, path, status, origin)?;
             }
         } else if !found.is_empty()
             && unanswered.is_empty()
@@ -1245,11 +1258,23 @@ impl<'a> Ctx<'a> {
         if self.leaves_origin(&protected) {
             return Err(off_origin_not_run(path_of(t)?, protected.status));
         }
-        if self.adds_slash(path_of(t)?, &protected) {
-            return Err(Stop::NotRun(format!(
-                "{0} redirects to {0}/, where the page is: set [target.paths] auth-bypass-admin = \"{0}/\"",
-                path_of(t)?
-            )));
+        if let Some((from, to)) = self.local_redirect(path_of(t)?, &protected) {
+            if to == format!("{from}/") {
+                return Err(Stop::NotRun(format!(
+                    "{0} redirects to {0}/, where the page is: set [target.paths] auth-bypass-admin = \"{0}/\"",
+                    path_of(t)?
+                )));
+            }
+            let below = to
+                .strip_prefix(from.trim_end_matches('/'))
+                .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1);
+            let destination = to.to_ascii_lowercase();
+            if below && !SIGN_IN_WORDS.iter().any(|word| destination.contains(word)) {
+                return Err(Stop::NotRun(format!(
+                    "{} redirects to a page below it, which may be the protected page itself: point [target.paths] auth-bypass-admin at the page it lands on",
+                    path_of(t)?
+                )));
+            }
         }
         let baseline = self.exec(
             log,
@@ -1693,6 +1718,8 @@ impl<'a> Ctx<'a> {
         let mut found = Vec::new();
         // Probes without an answer: a server that hangs on one path still has the others to be asked.
         let mut unanswered = Vec::new();
+        // Those of `unanswered` that did answer, with something that cannot be judged.
+        let mut unjudged = 0;
         let mut timed_out = false;
         let started = Instant::now();
         for (rel, default_marker) in [
@@ -1749,6 +1776,25 @@ impl<'a> Ctx<'a> {
                 log.partial(Status::TimedOut("reading the body timed out".into()));
                 unanswered.push(format!("{rel} (reading the body timed out)"));
             }
+            if r.is_2xx() && distinct {
+                let encoded = r
+                    .headers_named("content-encoding")
+                    .flat_map(|v| v.split(','))
+                    .any(|v| !v.trim().eq_ignore_ascii_case("identity"));
+                let why = if !marked && encoded {
+                    Some("the body came encoded and cannot be read")
+                } else if marked && baseline.is_2xx() && has_marker(rel, &baseline.body) {
+                    Some("a random path shows the same marker")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    log.partial(Status::NotRun(why.into()));
+                    unanswered.push(format!("{rel} ({why})"));
+                    unjudged += 1;
+                    continue;
+                }
+            }
             if r.is_2xx() && distinct && marked {
                 let marker = if rel == GIT_HEAD && !r.body.trim_start().starts_with("ref: ") {
                     if r.body.trim().len() == 64 {
@@ -1771,6 +1817,8 @@ impl<'a> Ctx<'a> {
             let why = format!("incomplete probes: {}", unanswered.join(", "));
             return Err(if timed_out {
                 Stop::TimedOut(why)
+            } else if unjudged == unanswered.len() {
+                Stop::NotRun(why)
             } else {
                 Stop::Degraded(why)
             });
@@ -1796,6 +1844,11 @@ impl<'a> Ctx<'a> {
         })
     }
 }
+
+/// A redirect to a path with one of these is a way in, not the protected page.
+const SIGN_IN_WORDS: [&str; 8] = [
+    "login", "logon", "signin", "sign-in", "sign_in", "auth", "session", "sso",
+];
 
 /// The highest parent domain of `host` whose subdomains are all reflected with credentials (`reflects`), with the
 /// lookalike just outside it when that one is reflected too. `None` when no parent is allowed as a whole.
@@ -1831,7 +1884,7 @@ fn reflects_with_credentials(r: &Resp, origin: &str) -> bool {
 }
 
 /// Effective anti-framing. If any CSP carries `frame-ancestors`, the CSP decides (HTML then ignores
-/// `X-Frame-Options`): it protects if any policy has it without `*`, `http:` or `https:`.
+/// `X-Frame-Options`): it protects if any policy has it without a `*` host, `http:` or `https:`.
 /// Otherwise `X-Frame-Options` decides: one token (`deny`/`sameorigin`) protects; with several, the HTML
 /// conflict rule protects if there is `deny`, `sameorigin` or `allowall`.
 fn framing_protected(r: &Resp) -> bool {
@@ -1844,7 +1897,7 @@ fn framing_protected(r: &Resp) -> bool {
         return ancestors.iter().any(|v| {
             !v.iter().any(|s| {
                 let s = s.to_ascii_lowercase();
-                s == "*" || s == "http:" || s == "https:"
+                csp_any_host(&s) || s == "http:" || s == "https:"
             })
         });
     }
@@ -3115,7 +3168,7 @@ mod tests {
                 ),
                 "open-redirect-param" => Some("/login answered 404: there is no such route"),
                 "cors-reflected-credentials" => Some(
-                    "no preflight answered with CORS headers and GET /api/* answered 404: point [target.paths] cors-reflected-credentials at an existing API route",
+                    "no preflight reflected a foreign origin and GET /api/* answered 404: point [target.paths] cors-reflected-credentials at an existing API route",
                 ),
                 _ => None,
             };
@@ -7769,6 +7822,168 @@ path_template = \"/r/{id}\"",
                 );
             }
         }
+    }
+
+    fn cors(fx: &Fixture) -> Finding {
+        run_one("cors_matrix", "OPTIONS", "path = \"/api/*\"", fx, None)
+    }
+
+    const FIXED_ACAO: (&str, &str) = ("Access-Control-Allow-Origin", "https://app.example");
+
+    #[test]
+    fn runner_cors_a_fixed_preflight_does_not_hide_a_reflecting_get() {
+        for fixed in ["https://app.example", "*"] {
+            let fx = spawn(move |r| {
+                if r.method == "OPTIONS" {
+                    return reply(204, &[("Access-Control-Allow-Origin", fixed)], "");
+                }
+                let origin = r.h("origin").unwrap_or("").to_string();
+                reply(
+                    200,
+                    &[
+                        ("Access-Control-Allow-Origin", &origin),
+                        ("Access-Control-Allow-Credentials", "true"),
+                    ],
+                    "{}",
+                )
+            });
+            let f = cors(&fx);
+            assert!(
+                f.evidence.starts_with("VULNERABLE"),
+                "{fixed}: {:?} {}",
+                f.status,
+                f.evidence
+            );
+        }
+    }
+
+    #[test]
+    fn runner_cors_an_error_on_the_whole_site_is_never_ok() {
+        for status in [403, 404, 501] {
+            for headers in [&[][..], &[FIXED_ACAO][..]] {
+                let fx = spawn(move |_| reply(status, headers, "wall"));
+                let f = cors(&fx);
+                not_run_why(&f);
+            }
+        }
+    }
+
+    #[test]
+    fn runner_cors_a_404_with_cors_headers_on_a_live_site_is_an_answer() {
+        let fx = spawn(|r| {
+            if r.path == "/" {
+                reply(200, &[], "home")
+            } else {
+                reply(404, &[FIXED_ACAO], "nf")
+            }
+        });
+        let f = cors(&fx);
+        assert_eq!(f.status, Status::Ran);
+        assert!(f.evidence.starts_with("OK"), "{}", f.evidence);
+    }
+
+    #[test]
+    fn runner_cors_preflight_headers_do_not_replace_the_get_that_is_not_allowed() {
+        let fx = spawn(|_| reply(204, &[FIXED_ACAO], ""));
+        let mut t = target(format!("http://{}", fx.addr), None);
+        t.allowed_methods = vec!["OPTIONS".into()];
+        let cat = catalog("cors_matrix", "OPTIONS", "path = \"/api/*\"");
+        let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+        assert!(not_run_why(&f).contains("GET"));
+    }
+
+    #[test]
+    fn runner_csp_a_wildcard_host_with_a_scheme_or_port_is_any_source() {
+        for (value, open) in [
+            ("script-src https://*", true),
+            ("script-src http://*", true),
+            ("script-src *:*", true),
+            ("script-src *:443", true),
+            ("script-src https://*:443", true),
+            ("script-src https://*.example.com", false),
+        ] {
+            let f = csp_with(SCRIPT, Some(value));
+            assert_eq!(
+                f.evidence.starts_with("VULNERABLE"),
+                open,
+                "{value}: {}",
+                f.evidence
+            );
+        }
+        let fx = spawn(|_| {
+            reply(
+                200,
+                &[
+                    ("Content-Security-Policy", "frame-ancestors https://*"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    ("Referrer-Policy", "no-referrer"),
+                ],
+                "ok",
+            )
+        });
+        let f = run_one("security_headers", "GET", "path = \"/\"", &fx, None);
+        assert!(f.evidence.contains("frame-ancestors"), "{}", f.evidence);
+    }
+
+    #[test]
+    fn runner_auth_bypass_redirect_below_the_protected_path_is_not_run() {
+        for (to, judged) in [
+            ("/admin/dashboard?tab=secret-tab", false),
+            ("/admin/login", true),
+            ("/admin/SignIn", true),
+            ("/administrator", true),
+        ] {
+            let fx = spawn(move |r| match r.path.as_str() {
+                "/" => reply(200, &[], "home"),
+                "/admin" => reply(302, &[("Location", to)], ""),
+                _ => reply(404, &[], "nf"),
+            });
+            let f = run_one(
+                "auth_bypass_baseline",
+                "GET",
+                "path = \"/admin\"",
+                &fx,
+                None,
+            );
+            if judged {
+                assert!(f.evidence.starts_with("OK"), "{to}: {:?}", f.status);
+            } else {
+                let why = not_run_why(&f);
+                assert!(why.contains("[target.paths]"), "{why}");
+                assert!(!why.contains("secret-tab"), "{why}");
+            }
+        }
+    }
+
+    fn gzipped_env(r: &Req) -> Option<Reply> {
+        match r.path.as_str() {
+            "/" => reply(200, &[], "home"),
+            "/.env" => reply(200, &[("Content-Encoding", "gzip")], "\u{1f}\u{8}zz"),
+            _ => reply(404, &[], "nf"),
+        }
+    }
+
+    #[test]
+    fn runner_exposed_files_that_cannot_be_judged_are_not_ok() {
+        let encoded = spawn(gzipped_env);
+        // Answers 200 to everything and repeats the path: `path=/.env` reads as a `KEY=` line.
+        let echo = spawn(|r| reply(200, &[], &format!("path={}", r.path)));
+        for fx in [encoded, echo] {
+            let f = exposed(&fx);
+            assert!(not_run_why(&f).contains("/.env"));
+        }
+        // With a finding elsewhere, the unjudged path is not called fixed.
+        let fx = spawn(|r| match r.path.as_str() {
+            "/.git/HEAD" => reply(200, &[], "ref: refs/heads/main\n"),
+            _ => gzipped_env(r),
+        });
+        let f = exposed(&fx);
+        assert!(f.evidence.starts_with("VULNERABLE"), "{}", f.evidence);
+        assert!(
+            matches!(f.partial, Some(Status::NotRun(_))),
+            "{:?}",
+            f.partial
+        );
     }
 
     #[test]

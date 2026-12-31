@@ -10,6 +10,9 @@ A CI job that is green today can turn red:
 
 - A check that used to say `OK` on an error page is now `not_run`: any answer of 400 or more (a 403 from a WAF, a 404 from a missing deploy) and a 5xx on the protected path of `auth-bypass-admin`. If no check ran, `--fail-on` exits 5. Point `[target.paths]` at pages of the app that answer 2xx; an API with no page at `/` sets `[target.paths] headers-security-basic` to one that does. From a CI runner that a WAF blocks, let the runner through.
 - A status from 520 to 530 makes a check `degraded`, which exits 5 at or above the threshold.
+- `cors-reflected-credentials` reads a GET whenever no preflight reflects a foreign origin. It is `not_run`, where it said `OK`, if `GET` is not in `allowed_methods` (add it) or if the path answers GET with an error and no `Access-Control-Allow-Origin` (point `[target.paths]` at an API route that answers a 2xx, with `[target.credential]` if it needs a login).
+- `auth-bypass-admin` is `not_run` when the path redirects to a page below it (point `[target.paths]` at that page), and `exposed-files` is `not_run` when a probe cannot be judged (an encoded body, or a marker the random path also shows).
+- New findings, which exit 4: a CSP that spells `*` with a scheme or port, and a GET that reflects an origin behind a preflight that does not.
 
 ### Changed
 
@@ -24,6 +27,10 @@ A CI job that is green today can turn red:
 - A wall or an outage no longer gives `OK` or `fixed`: with the whole site answering 403, 404, 400, 501 or any other error, the checks are `not_run`, and a 520 to 530 (Cloudflare not reaching the origin) is `degraded`.
 - The headers and cookies of an error page are no longer judged as the app's: a finding stands, anything else is `not_run`.
 - `auth-bypass-admin` is `not_run`, not `OK`, when the protected path answers a 5xx.
+- `cors-reflected-credentials` finds a GET that reflects the origin when the preflight answers a fixed origin or `*`.
+- A CSP source such as `https://*`, `*:*` or `*:443` counts as `*`, in `script-src` and in `frame-ancestors`.
+- `auth-bypass-admin` no longer says `OK` when the protected path redirects to a page below it that is not a sign-in page.
+- `exposed-files` no longer says `OK` for a file that comes with a `Content-Encoding`, or `VULNERABLE` for a page that repeats the path it was asked.
 
 - The command in the viewer's empty and error screens was cut off, and it made the page wider than a phone.
 - In forced-colors mode, the severity counts at the top of the viewer showed as empty gauges.
