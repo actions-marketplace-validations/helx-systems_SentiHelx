@@ -5377,7 +5377,44 @@ fn fail_on_exits_5_when_no_check_at_the_threshold_ran() {
     assert_eq!(code(&o), 4, "{}", err(&o));
 }
 
-/// The app breaks halfway: what it had answered does not make the rest a pass.
+/// The app breaks at any request of the scan: what it had answered does not make the rest a pass.
+#[test]
+fn an_app_that_breaks_at_any_request_never_passes_the_gate() {
+    // One request per check would do, but each check asks several pages and may break between any two.
+    let scan = |breaks_at: usize| {
+        let seen = AtomicUsize::new(0);
+        let t = serve(move |req| {
+            if seen.fetch_add(1, Ordering::SeqCst) + 1 >= breaks_at {
+                return http("500 Internal Server Error", "", "boom");
+            }
+            let line = req.lines().next().unwrap_or_default();
+            if line.starts_with("OPTIONS") {
+                http("200 OK", "Allow: GET, OPTIONS\r\n", "")
+            } else if line.starts_with("GET / ") {
+                let headers = "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nSet-Cookie: s=1; HttpOnly; SameSite=Lax\r\n";
+                http("200 OK", headers, "home")
+            } else if line.starts_with("GET /login") {
+                http("302 Found", "Location: /\r\n", "")
+            } else if line.starts_with("GET /api/") {
+                http("200 OK", "", "{}")
+            } else {
+                http("404 Not Found", "", "no")
+            }
+        });
+        let env = Env::new(t.port, false);
+        let o = env.scan(&env.url(), &["--yes", "--fail-on", "low"], &[]);
+        (code(&o), t.hits.load(Ordering::SeqCst), err(&o))
+    };
+    let (healthy, requests, text) = scan(usize::MAX);
+    assert_eq!(healthy, 0, "{text}");
+    assert!(requests > 25, "{requests}: {text}");
+    for n in 1..=requests {
+        let (exit, _, text) = scan(n);
+        assert_eq!(exit, 5, "broken from request {n} of {requests}: {text}");
+        assert!(text.contains("the whole site answers 500"), "{n}: {text}");
+    }
+}
+
 #[test]
 fn fail_on_exits_5_when_the_whole_site_starts_to_answer_500() {
     let broken = std::sync::atomic::AtomicBool::new(false);

@@ -8,7 +8,8 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 A CI job that is green today can turn red:
 
-- A 500 on the whole site makes a check `degraded`, where it was `not_run`. With `--fail-on` that exits 5 at or above the threshold, even if the 500 started halfway through the scan and other checks had finished. Scan again once the app answers.
+- A 500 on the whole site makes a check `degraded`, where it was `not_run` or `OK`. With `--fail-on` that exits 5 at or above the threshold, whenever in the scan the 500 started. Scan again once the app answers.
+- `open-redirect-param` is `not_run`, where it said `OK`, when some of its probes get a server error.
 
 A script that reads the terminal output needs a look: without an LLM the summary line counts problems (`Result: 10 problems (...)`) and no longer labels, and the reasons of `not_run` are longer. They start with the same words.
 
