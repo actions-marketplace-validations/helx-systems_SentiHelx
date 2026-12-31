@@ -130,7 +130,8 @@ const cases = {
     check('choosing a file opens it', screens() === 'report,another' && page.byId('intake').hidden, screens());
     check('the same file can be chosen again', first.value === '', first.value);
     check('focus goes to the headline', page.focused?.tag === 'h1' && page.focused.tabIndex === -1, page.focused?.tag);
-    check('the load is announced', page.byId('live').textContent === 'Report loaded: 3 checks, 1 require action (1 high), 1 to review.', page.byId('live').textContent);
+    const said = () => page.byId('live').textContent;
+    check('the load is announced', said() === 'Report loaded: 3 checks, 1 requires action (1 high), 1 to review (1 high), 1 clean.', said());
     await page.choose(another, file(report([clean({ test_id: 'only' })])));
     check('another report replaces it', rows(page).length === 1, rows(page).length);
 
@@ -144,7 +145,17 @@ const cases = {
 
     // What was not checked is said aloud too: "0 require action" alone reads as a clean result.
     page = await load(report([unfinished('timed_out', { test_id: 'a' }), unfinished('not_run', { test_id: 'b' })]));
-    check('the announcement says what has no verdict', page.byId('live').textContent === 'Report loaded: 2 checks, 0 require action, 2 without a verdict or not run.', page.byId('live').textContent);
+    check('the announcement says what has no verdict', page.byId('live').textContent === 'Report loaded: 2 checks, 2 without a verdict or not run.', page.byId('live').textContent);
+    // What is there comes first, and nothing is announced as zero.
+    for (const [findings, text] of [
+      [[untriaged({ test_id: 'a', severity: 'critical' }), untriaged({ test_id: 'b', severity: 'low' })], '2 checks, 2 to review (1 critical and 1 low).'],
+      [[finding({ test_id: 'a' }), finding({ test_id: 'b' }), finding({ test_id: 'c', label: 'likely_fp' })], '3 checks, 2 require action (2 high), 1 likely false positive.'],
+      [[clean({ test_id: 'a' })], '1 check, 1 clean.'],
+      [[], '0 checks.']
+    ]) {
+      page = await load(report(findings));
+      check(text, page.byId('live').textContent === 'Report loaded: ' + text, page.byId('live').textContent);
+    }
 
     // A click selects the whole command; reaching it with the keyboard does the same, so it can be copied.
     for (const bad of [null, file('{')]) {
@@ -157,6 +168,11 @@ const cases = {
       page.document.fire('focusin', { target: command });
       check(screen + ': focusing the command selects it', page.selected === command, page.selected?.tag);
     }
+    page = open();
+    const tries = page.byId('empty').all((n) => n.tag === 'p' && /^command\b/.test(n.className));
+    check('the empty screen offers the demo before the scan', tries.map((n) => n.textContent.split(' ')[1]).join() === 'demo,scan', tries.map((n) => n.textContent));
+    page.document.fire('focusin', { target: tries[0] });
+    check('focusing the demo command selects it too', page.selected === tries[0], page.selected?.tag);
   },
 
   async errors() {
@@ -179,6 +195,10 @@ const cases = {
       has(name + ': reason', box.seen, reason);
       check(name + ': same command as the empty screen', box.all((n) => n.className === 'command')[0]?.textContent === command, box.seen);
       check(name + ': focus on the title', page.focused?.textContent === title, page.focused?.textContent);
+      // The focus reads title and reason; an alert around the panel would say them again, with the button and the command.
+      const described = page.focused?.getAttribute('aria-describedby');
+      has(name + ': the focused title carries the reason', described ? box.all((n) => n.id === described)[0]?.seen || '' : '', reason);
+      check(name + ': nothing else announces the panel', box.getAttribute('role') === null && page.byId('live').textContent === '', [box.attrs, page.byId('live').textContent]);
       check(name + ': no severity gauge', !box.all((n) => n.className.includes('gauge')).length, name);
       check(name + ': inputs are free', page.pickers().every((i) => !i.disabled) && page.body.getAttribute('aria-busy') === null, name);
       const picker = box.all((n) => n.tag === 'input')[0];
@@ -216,6 +236,11 @@ const cases = {
     page = await load(report([], { generated_at: 'yesterday' }));
     has('a date it cannot read is shown as it came', top(page), 'Generated yesterday');
 
+    page = await load(report([unfinished('timed_out', { test_id: 'a' }), unfinished('not_run', { test_id: 'b' })]));
+    has('nothing finished: said where the severities would be', top(page), 'The scan is incomplete: this does not mean the site is clean.');
+    check('nothing finished: no score', !/0\/4|no severity/.test(top(page)), top(page));
+    page = await load(report([clean({ test_id: 'a' }), unfinished('timed_out', { test_id: 'b' })]));
+    lacks('one finished: not said', top(page), 'The scan is incomplete');
     const down = (o) => unfinished('degraded', { status_reason: 'connection refused', ...o });
     page = await load(report([down({ test_id: 'a' }), down({ test_id: 'b' })]));
     has('one reason for every check is said once', top(page), 'Every check gave the same reason: connection refused');
@@ -282,6 +307,15 @@ const cases = {
     const labelled = page.report().all((n) => n.className.startsWith('group ')).every((s) => s.all((n) => n.id === s.getAttribute('aria-labelledby')).length === 1);
     check('each group is named by its heading', labelled, 'aria-labelledby');
     const headings = page.report().all((n) => n.tag === 'h2').map((h) => h.textContent);
+    const note = async (findings) => (section(await load(report(findings)), 'Checks in this report')?.all((n) => n.className === 'note')[0].seen);
+    for (const [findings, text] of [
+      [[finding({ test_id: 'a' }), clean({ test_id: 'b' })], 'Select one to open its evidence and its fix.'],
+      [[clean({ test_id: 'a' }), unfinished('not_run', { test_id: 'b' })], 'Select one to see its result.'],
+      [[unfinished('timed_out', { test_id: 'a' })], 'Select one to see why it has no verdict.']
+    ]) check(text, (await note(findings)) === text, await note(findings));
+    Node.prototype.page = page;
+    for (const id of ['fine', 'late']) has(id + ': the severity is not a finding', summary(page, id).seen, 'severity if found: HIGH');
+    for (const id of ['worst', 'open', 'fp']) lacks(id + ': found', summary(page, id).seen, 'if found');
     check('a title and its count are read as two words', headings.includes('Requires action 2') && headings.includes('No verdict 1'), headings);
     check('the clean list has a heading too', section(page, 'Clean checks')?.all((n) => n.className === 'cleanbox').length === 1, headings);
   },
@@ -293,23 +327,25 @@ const cases = {
       unfinished('timed_out', { test_id: 'd', severity: 'high' }), unfinished('degraded', { test_id: 'e', severity: 'low' }), unfinished('not_run', { test_id: 'f' })
     ];
     let text = end(await load(report(mixed)));
-    has('what is left to do', text, 'End of report. 2 require action. 2 checks finished without a verdict (timed out or degraded) and 1 was not run: not safe.');
-    has('findings at or above each threshold', text, 'If you use --fail-on: critical 1 · high 1 · medium 3 · low 3');
+    has('what is left to do', text, 'End of report. 2 require action. 2 checks have no verdict (timed out or degraded) and 1 was not run: not safe.');
+    has('findings at or above each threshold', text, 'If you use --fail-on, at each severity or above: critical 1 · high 1 · medium 3 · low 3');
     has('findings exit with 4', text, 'If the chosen threshold has any, the CLI exits with code 4.');
-    has('unfinished at or above each threshold', text, 'No verdict (timed out or degraded): critical 0 · high 1 · medium 1 · low 2');
+    has('unfinished at or above each threshold', text, 'No verdict (timed out or degraded), at each severity or above: critical 0 · high 1 · medium 1 · low 2');
     has('unfinished exit with 5', text, 'the threshold reaches any of them, the CLI exits with code 5.');
     has('not run is not covered', text, 'Checks not run: 1. They are not covered.');
     lacks('nothing was excused', text, 'A persisting check');
 
     text = end(await load(report(mixed, { baseline: baseline([{ test_id: 'a', class: 'persisting' }, { test_id: 'b', class: 'new' }]) })));
-    has('persisting findings are left out', text, 'critical 0 · high 0 · medium 2 · low 2');
+    has('persisting findings are left out', text, 'For --fail-on, at each severity or above, without what persists since the baseline: critical 0 · high 0 · medium 2 · low 2');
     has('an excused check can still cut the run short', text, 'A persisting check that left probes without an answer can still make the CLI exit with code 5');
 
     text = end(await load(report([clean({ test_id: 'a' })])));
-    check('clean', text.startsWith('End of report. Nothing requires action. If you use --fail-on: critical 0'), text);
+    check('clean', text.startsWith('End of report. Nothing requires action. If you use --fail-on, at each severity or above: critical 0'), text);
     lacks('clean: nothing unfinished', text, 'code 5.');
     text = end(await load(report([unfinished('not_run', { test_id: 'a' })])));
-    check('no check ran', text === 'End of report. No check ran: --fail-on exits with code 5.', text);
+    check('no check ran', text === 'End of report. No check finished: --fail-on exits with code 5.', text);
+    text = end(await load(report([unfinished('timed_out', { test_id: 'a' }), unfinished('not_run', { test_id: 'b' })])));
+    check('what expired is not said to have finished', text === 'End of report. No check finished: --fail-on exits with code 5. 1 check has no verdict (timed out or degraded) and 1 was not run: not safe.', text);
   },
 
   async baseline() {
@@ -318,6 +354,7 @@ const cases = {
     let page = await load(report(findings, { baseline: baseline(tests) }));
     let text = section(page, 'Against the baseline')?.seen || '';
     has('when the baseline is from', text, 'Baseline of 2 Jan 2026, 03:04 UTC');
+    has('what new means', text, 'not vulnerable in the baseline, or vulnerable with a new problem now');
     for (const count of ['11 New', '12 Fixed', '13 Persisting', '14 Not comparable', 'Clean in this run (not listed): 15', 'none before (not listed): 16']) has('counts', text, count);
     for (const line of ['a New new: /.env; fixed: /.git/HEAD', 'b Fixed', 'c Persisting', 'gone Not comparable']) has('each check', text, line);
     lacks('same allowlist', text, 'allowlist changed');
