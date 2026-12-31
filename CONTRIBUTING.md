@@ -16,6 +16,7 @@ cargo build --no-default-features --locked
 - A new check or behavior comes with a test that fails without your change.
 - The LLM only labels findings. Severity always comes from `catalog.toml`.
 - Nothing from the target may reach a report unmasked. If you touch reports or evidence, run the redaction tests.
+- `scripts/demo_target.py` is the site of `sentihelx demo` as a server that stays up, for a workflow or an agent that needs one. If you change either, change both: a test compares them.
 - `src/types.rs` is the shared contract between modules. Change it only when there's no other way.
 
 ## Report format and exit codes

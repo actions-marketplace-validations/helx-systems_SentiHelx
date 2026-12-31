@@ -185,7 +185,7 @@ fn unauthorized_target_exits_1_without_requests() {
     assert_eq!(code(&o), 1, "{}", err(&o));
     assert!(
         err(&o).contains(&format!(
-            "is not in targets.toml. Ask the owner to run `sentihelx init http://127.0.0.1:{}` in a terminal.",
+            "is not in targets.toml, the list of sites their owner allows SentiHelx to scan. The owner adds it with `sentihelx init http://127.0.0.1:{}` in a terminal; then scan again.",
             u.port
         )),
         "{}",
@@ -268,7 +268,8 @@ fn missing_targets_file_exits_1_with_hint() {
     let o = env.scan("http://127.0.0.1:1", &["--yes"], &[]);
     assert_eq!(code(&o), 1);
     assert!(
-        err(&o).contains("Ask the owner to run `sentihelx init http://127.0.0.1:1` in a terminal"),
+        err(&o)
+            .contains("The owner adds it with `sentihelx init http://127.0.0.1:1` in a terminal"),
         "{}",
         err(&o)
     );
@@ -396,7 +397,10 @@ fn successful_run_with_cmd_llm() {
     ] {
         let sec = section(&report, test_id);
         assert!(sec.contains(&format!("- ID: {test_id}#1\n")), "{sec}");
-        assert!(sec.contains(&format!("- Label: {label}\n")), "{sec}");
+        // Nothing ran, so there is nothing to label.
+        let shown = !sec.contains("- Status: not_run");
+        let label = format!("- Label: {label}\n");
+        assert_eq!(sec.contains(&label), shown, "{sec}");
     }
     assert!(report.contains("llm"));
 }
@@ -507,18 +511,27 @@ fn summary_counts_one_degraded_finding() {
     );
 }
 
-/// Without an LLM every Ran ends up needs_review: the summary does not name TimedOut or Degraded at zero.
+/// Without an LLM every label is needs_review, also those of the checks that came out OK: the summary counts problems.
 #[test]
-fn summary_omits_zero_timed_out_and_degraded() {
+fn without_an_llm_the_summary_counts_problems_and_no_labels() {
     let t = target_server();
     let env = Env::new(t.port, false);
     let o = env.scan(&env.url(), &["--yes"], &[]);
     assert_eq!(code(&o), 0, "{}{}", out(&o), err(&o));
     let stderr = err(&o);
-    let line = summary_line(&stderr);
-    assert_eq!(line, "0 confirmed, 7 needs_review, 0 likely_fp, 6 NotRun");
-    assert!(!line.contains("0 TimedOut"), "{line}");
-    assert!(!line.contains("0 Degraded"), "{line}");
+    let ran = stderr.matches("... VULNERABLE").count() + stderr.matches("... OK").count();
+    assert_eq!(ran, 7, "{stderr}");
+    let line = stderr.lines().find(|l| l.starts_with("Result: "));
+    assert_eq!(
+        line,
+        Some("Result: 1 problem (1 low), 6 OK, 6 not checked"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(" needs_review, "), "{stderr}");
+    let report = std::fs::read_to_string(env.report()).unwrap();
+    assert!(!report.contains("- Label: "), "{report}");
+    assert!(!report.contains("Warning: "), "{report}");
+    assert!(!stderr.contains("No check finished"), "{stderr}");
 }
 
 #[test]
@@ -1662,6 +1675,12 @@ fn fail_on_with_an_unreachable_target_exits_5_not_0() {
     assert_eq!(code(&o), 5, "{}{}", out(&o), err(&o));
     assert!(
         err(&o).contains("no check ran (see the NotRun reasons above)"),
+        "{}",
+        err(&o)
+    );
+    assert!(err(&o).contains("No check finished"), "{}", err(&o));
+    assert!(
+        err(&o).contains("connection refused, nothing is listening on that port"),
         "{}",
         err(&o)
     );
@@ -3986,7 +4005,7 @@ fn unlisted_target_message_carries_the_custom_targets_path_into_the_init_command
     );
     assert_eq!(code(&o), 1, "{}", err(&o));
     assert!(
-        err(&o).contains("is not in other.toml. Ask the owner to run `sentihelx init http://127.0.0.1:9 --targets other.toml` in a terminal."),
+        err(&o).contains("is not in other.toml, the list of sites their owner allows SentiHelx to scan. The owner adds it with `sentihelx init http://127.0.0.1:9 --targets other.toml` in a terminal; then scan again."),
         "{}",
         err(&o)
     );
@@ -4152,7 +4171,7 @@ fn a_url_with_an_unlisted_path_points_to_init_without_repeating_the_path() {
     assert_eq!(code(&o), 1, "{}", err(&o));
     assert!(
         err(&o).contains(&format!(
-            "{0} with that path is not in targets.toml. Ask the owner to run `sentihelx init {0}/<base_path>` in a terminal.",
+            "{0} with that path is not in targets.toml, the list of sites their owner allows SentiHelx to scan. The owner adds it with `sentihelx init {0}/<base_path>` in a terminal; then scan again.",
             env.url()
         )),
         "{}",
@@ -4688,7 +4707,7 @@ fn an_unlisted_url_anywhere_in_the_batch_stops_everything_before_any_request() {
         let o = env.scan_all_of(&order.map(String::as_str), &["--yes"], &[]);
         assert_eq!(code(&o), 1, "{order:?}: {}", err(&o));
         assert!(
-            err(&o).contains(&format!("{uu} is not in targets.toml.")),
+            err(&o).contains(&format!("{uu} is not in targets.toml,")),
             "{}",
             err(&o)
         );

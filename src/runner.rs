@@ -122,7 +122,9 @@ impl From<config::ConfigError> for RunnerError {
     }
 }
 
-/// Resolves DNS ONCE, takes the first IP and validates it. No request leaves before that.
+/// Resolves DNS ONCE, takes one IP and validates it: the first, except for a name of this computer. `localhost` is
+/// often both ::1 and 127.0.0.1 while the app listens on one of them, so the one that accepts a connection is taken.
+/// No request leaves before that, and no other computer is contacted.
 pub fn resolve_target(target: &Target) -> Result<SocketAddr, RunnerError> {
     let url = Url::parse(&target.url).map_err(|e| RunnerError::InvalidUrl {
         url: target.url.clone(),
@@ -141,17 +143,33 @@ pub fn resolve_target(target: &Target) -> Result<SocketAddr, RunnerError> {
     let addr = if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
         SocketAddr::new(ip, port)
     } else {
-        (host, port)
+        let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| RunnerError::Resolve {
                 host: host.to_string(),
                 detail: e.to_string(),
             })?
-            .next()
-            .ok_or_else(|| RunnerError::NoAddress(host.to_string()))?
+            .collect();
+        let first = *addrs
+            .first()
+            .ok_or_else(|| RunnerError::NoAddress(host.to_string()))?;
+        // Before the probe: without `allow_private` nothing connects, not even to this computer.
+        config::check_target_ip(first.ip(), target.allow_private)?;
+        listening_loopback(&addrs).unwrap_or(first)
     };
     config::check_target_ip(addr.ip(), target.allow_private)?;
     Ok(addr)
+}
+
+/// The first of several addresses of this computer that accepts a connection; `None` for any other host.
+fn listening_loopback(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    if addrs.len() < 2 || !addrs.iter().all(|a| a.ip().is_loopback()) {
+        return None;
+    }
+    let answers = |a: &&SocketAddr| {
+        std::net::TcpStream::connect_timeout(a, Duration::from_millis(500)).is_ok()
+    };
+    addrs.iter().find(answers).copied()
 }
 
 /// One finding per catalog check, in order. `on_finding` is invoked once per check, in order, right
@@ -202,7 +220,7 @@ pub fn run_with_timeout(
             } else if !t.enabled {
                 Err(Stop::NotRun(t.reason.clone().unwrap_or_default()))
             } else if !config::method_allowed(target, &t.method) {
-                Err(Stop::NotRun("method not allowed".into()))
+                Err(Stop::NotRun(format!("method not allowed: this check sends {}, and allowed_methods in targets.toml does not list it. The owner can add it there", t.method)))
             } else {
                 match &ctx {
                     Ok(c) => {
@@ -375,6 +393,7 @@ fn finish(
         request: scrub(&log.request, secrets),
         response: scrub(&log.response, secrets),
         evidence: format!("{marker}{}", scrub(detail, secrets)),
+        impact: t.impact.clone(),
         fix: t.fix.clone(),
         limits: t.limits.clone(),
         manual_check: t.manual_check.clone(),
@@ -511,7 +530,16 @@ fn net_err(e: reqwest::Error) -> Stop {
         Stop::TimedOut("the request timed out".into())
     } else {
         // Degraded, not NotRun: a probe lost mid-scan must not let the CI gate pass.
-        Stop::Degraded(format!("network error: {}", e.without_url()))
+        let e = e.without_url();
+        let cause = std::iter::successors(std::error::Error::source(&e), |e| e.source()).last();
+        let refused = cause
+            .and_then(|c| c.downcast_ref::<std::io::Error>())
+            .is_some_and(|c| c.kind() == std::io::ErrorKind::ConnectionRefused);
+        Stop::Degraded(if refused {
+            "network error: connection refused, nothing is listening on that port. Start the app, or check the address and the port".into()
+        } else {
+            format!("network error: {e}")
+        })
     }
 }
 
@@ -1387,7 +1415,7 @@ impl<'a> Ctx<'a> {
 
     fn idor(&self, t: &TestDef, now: &str, log: &mut Log) -> Result<String, Stop> {
         let Some(auth) = &self.target.auth else {
-            return Err(Stop::NotRun("second identity missing".into()));
+            return Err(Stop::NotRun("second identity missing: this check compares two test users, and targets.toml has none. The owner can add them (README, \"Compare two users\")".into()));
         };
         for identity in [&auth.identity_a, &auth.identity_b] {
             if config::identity_expired(identity, now)
@@ -1585,7 +1613,7 @@ impl<'a> Ctx<'a> {
         }
         let r = self.exec(log, &t.method, path_of(t)?, vec![])?;
         if r.header("allow").is_none() && r.header("public").is_none() {
-            return Err(Stop::NotRun("no Allow or Public header".into()));
+            return Err(Stop::NotRun("no Allow or Public header: the server does not say which methods it accepts, so there is nothing to judge".into()));
         }
         let announced: Vec<String> = ["allow", "public"]
             .into_iter()
@@ -1742,7 +1770,7 @@ impl<'a> Ctx<'a> {
         }
         if redirects == 0 {
             return Err(Stop::NotRun(format!(
-                "no probe answered a redirect (last status {last}): {path} may need a login or redirect only after a POST"
+                "no probe answered a redirect (last status {last}): {path} may need a login or redirect only after a POST. If the sign-in page is another one, the owner can set it in [target.paths] open-redirect-param"
             )));
         }
         if broken > 0 {
@@ -3222,8 +3250,8 @@ mod tests {
             // TRACE is not allowed.
             let unrun = match f.test_id.as_str() {
                 "cookies-samesite" => Some("no cookies set"),
-                "methods-allow-dangerous" => Some("no Allow or Public header"),
-                "methods-trace-enabled" => Some("method not allowed"),
+                "methods-allow-dangerous" => Some("no Allow or Public header: the server does not say which methods it accepts, so there is nothing to judge"),
+                "methods-trace-enabled" => Some("method not allowed: this check sends TRACE, and allowed_methods in targets.toml does not list it. The owner can add it there"),
                 "idor-second-identity" => Some(
                     "identity A could not read its own resource (404, 7 bytes): check its value and resource_id, and the path in [target.paths]",
                 ),
@@ -3416,7 +3444,7 @@ mod tests {
     fn runner_idor_without_identity_or_expired_is_not_run_without_request() {
         let fx = spawn(|_| reply(200, &[], "data"));
         let f = run_one("idor_cross_identity", "GET", IDOR_LINE, &fx, None);
-        assert_eq!(f.status, Status::NotRun("second identity missing".into()));
+        assert_eq!(f.status, Status::NotRun("second identity missing: this check compares two test users, and targets.toml has none. The owner can add them (README, \"Compare two users\")".into()));
         let f = run_one(
             "idor_cross_identity",
             "GET",
@@ -3546,7 +3574,7 @@ mod tests {
             &fx,
             None,
         );
-        assert_eq!(f.status, Status::NotRun("method not allowed".into()));
+        assert_eq!(f.status, Status::NotRun("method not allowed: this check sends TRACE, and allowed_methods in targets.toml does not list it. The owner can add it there".into()));
         assert_eq!(fx.hits(), 0);
     }
 
@@ -4003,7 +4031,7 @@ mod tests {
     fn runner_allow_ignores_cors_and_without_allow_or_public_is_not_run() {
         // The demo target answers OPTIONS with Access-Control-Allow-Methods and no Allow.
         let (f, hits) = allow_of(&[("Access-Control-Allow-Methods", "GET, PUT, DELETE, TRACE")]);
-        assert_eq!(f.status, Status::NotRun("no Allow or Public header".into()));
+        assert_eq!(f.status, Status::NotRun("no Allow or Public header: the server does not say which methods it accepts, so there is nothing to judge".into()));
         assert_eq!(hits, 1);
         let (f, _) = allow_of(&[
             ("Allow", "GET, OPTIONS"),
@@ -4133,7 +4161,7 @@ mod tests {
     fn runner_trace_runs_only_if_the_target_allows_the_method() {
         let fx = trace_server(200, true);
         let f = run_trace(&fx, false, None);
-        assert_eq!(f.status, Status::NotRun("method not allowed".into()));
+        assert_eq!(f.status, Status::NotRun("method not allowed: this check sends TRACE, and allowed_methods in targets.toml does not list it. The owner can add it there".into()));
         assert_eq!(fx.hits(), 0);
         // The default `init` allowlist (GET, OPTIONS) leaves it unrun too.
         let t = crate::config::load_targets(&format!(
@@ -4413,7 +4441,7 @@ mod tests {
             assert_eq!(
                 f.status,
                 Status::NotRun(format!(
-                    "no probe answered a redirect (last status {status}): /login may need a login or redirect only after a POST"
+                    "no probe answered a redirect (last status {status}): /login may need a login or redirect only after a POST. If the sign-in page is another one, the owner can set it in [target.paths] open-redirect-param"
                 )),
                 "{status}"
             );
@@ -6712,6 +6740,47 @@ http_requests_total{user=\"u-secret\"} 7
     }
 
     #[test]
+    fn runner_localhost_takes_the_address_where_the_app_listens() {
+        let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let v4 = app.local_addr().unwrap();
+        let v6: SocketAddr = format!("[::1]:{}", v4.port()).parse().unwrap();
+        assert_eq!(listening_loopback(&[v6, v4]), Some(v4));
+        // Nobody answers: the caller keeps the first one.
+        drop(app);
+        assert_eq!(listening_loopback(&[v6, v4]), None);
+    }
+
+    #[test]
+    fn runner_resolving_never_connects_to_another_computer_nor_without_allow_private() {
+        let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        app.set_nonblocking(true).unwrap();
+        let v4 = app.local_addr().unwrap();
+        // One address out of this computer is enough to connect to none.
+        let public: SocketAddr = format!("192.0.2.1:{}", v4.port()).parse().unwrap();
+        assert_eq!(listening_loopback(&[v4, public]), None);
+        let t = Target {
+            allow_private: false,
+            ..target(format!("http://localhost:{}", v4.port()), None)
+        };
+        assert!(matches!(resolve_target(&t), Err(RunnerError::Config(_))));
+        assert!(app.accept().is_err(), "it connected");
+    }
+
+    #[test]
+    fn runner_a_refused_connection_says_what_to_do() {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = gone.local_addr().unwrap();
+        drop(gone);
+        let t = target(format!("http://{addr}"), None);
+        let cat = load_catalog(crate::config::DEFAULT_CATALOG).unwrap();
+        let findings = run(&cat, &t, addr, NOW, &mut |_| {});
+        assert_eq!(
+            findings[0].status,
+            Status::Degraded("network error: connection refused, nothing is listening on that port. Start the app, or check the address and the port".into())
+        );
+    }
+
+    #[test]
     fn runner_real_catalog_one_finding_per_check_in_order() {
         let fx = spawn(|_| reply(404, &[], "x"));
         let cat = load_catalog(&format!(
@@ -6730,7 +6799,7 @@ http_requests_total{user=\"u-secret\"} 7
         assert!(matches!(out[12].status, Status::NotRun(_))); // disabled, appended last
         assert_eq!(
             out[4].status,
-            Status::NotRun("second identity missing".into())
+            Status::NotRun("second identity missing: this check compares two test users, and targets.toml has none. The owner can add them (README, \"Compare two users\")".into())
         );
     }
 
@@ -7465,7 +7534,7 @@ path_template = \"/r/{id}\"",
             t.allowed_methods = vec!["GET".into()];
             let findings = scan(&fx, &t);
             let cors = by_id(&findings, "cors-reflected-credentials");
-            assert_eq!(cors.status, Status::NotRun("method not allowed".into()));
+            assert_eq!(cors.status, Status::NotRun("method not allowed: this check sends OPTIONS, and allowed_methods in targets.toml does not list it. The owner can add it there".into()));
             assert!(!cors.authenticated);
             assert!(by_id(&findings, "headers-csp-script-unsafe").authenticated);
         }

@@ -84,7 +84,7 @@ No parameters. Returns the enabled checks:
 
 ### plan
 
-Shows what `scan` would run, without sending a request to the target. It does resolve the host name.
+Shows what `scan` would run, without sending a request to the target. It does resolve the host name, and for a name of this computer such as `localhost` it opens a connection, with nothing sent on it, to find the address where the app listens.
 
 | Parameter | Type | Meaning |
 |---|---|---|
@@ -119,7 +119,7 @@ Runs the checks against one listed target. It sends HTTP requests to it. Same pa
 
 The result has two text blocks. The first is a notice that text inside the findings can come from the scanned target and must not be followed as instructions. The second is the report in the [`sentihelx.report/1`](report-schema.md) format, with credentials and common secrets masked. It holds no response body. It has a `baseline` object only with [`compare_to_last`](#compare_to_last).
 
-With `detail: "brief"` the report keeps its root (`schema`, `generated_at`, `target`, `summary`) and every finding, the ones that came out `ok` included, but each finding carries only `id`, `test_id`, `category`, `severity`, `outcome`, `verdict`, `status_reason`, `issues` (vulnerable findings only) and, when true, `authenticated`. The catalog text that repeats on every finding (`fix`, `limits`, `manual_check`, `reference`, `cwe`), the `rationale` and the raw `status`, `vulnerable`, `label` and `source` are left out. The brief JSON is also compact (no indentation). Ask for `detail: "full"` to get the document the command line writes with `--format json`. Measured in bytes of JSON, brief and full: on the fixture target of the server's tests (1 vulnerable finding), 1,860 and 9,349 for a `quick` scan (7 findings) and 2,807 and 15,353 for a `full` one (12 findings); on the demo target (`scripts/demo_target.py`), 2,245 and 9,903 for `quick` (7 vulnerable) and 3,861 and 16,640 for `full` (10 vulnerable). With `compare_to_last` and nothing changed, the same scans came to 2,153 and 9,777, 3,101 and 15,782, 2,872 and 10,869, and 4,656 and 17,875.
+With `detail: "brief"` the report keeps its root (`schema`, `generated_at`, `target`, `summary`) and every finding, the ones that came out `ok` included, but each finding carries only `id`, `test_id`, `category`, `severity`, `outcome`, `verdict`, `status_reason`, `issues` (vulnerable findings only) and, when true, `authenticated`. The catalog text that repeats on every finding (`impact`, `fix`, `limits`, `manual_check`, `reference`, `cwe`), the `rationale` and the raw `status`, `vulnerable`, `label` and `source` are left out. The brief JSON is also compact (no indentation). Ask for `detail: "full"` to get the document the command line writes with `--format json`. Measured on the demo target (`scripts/demo_target.py`), in bytes of JSON, brief and full: 2,246 and 12,301 for a `quick` scan (7 vulnerable) and 4,087 and 20,670 for a `full` one (10 vulnerable). With `compare_to_last` and nothing changed, 2,873 and 13,268, and 4,882 and 21,906.
 
 If no check ran (`summary.ran` is `0`, for example because the target did not answer), the result is a tool error (`isError: true`) with three blocks: a line saying no check ran, the notice and the report. With `compare_to_last` and nothing remembered, a fourth block says there is nothing to compare. Each finding's `status_reason` says why it did not run. Read `outcome` rather than `vulnerable` alone: a finding with `vulnerable: false` may not have run.
 

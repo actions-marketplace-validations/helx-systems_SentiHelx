@@ -31,6 +31,7 @@ pub struct Finding {
     pub request: String,  // already redacted
     pub response: String, // already redacted
     pub evidence: String,
+    pub impact: Option<String>,
     pub fix: Option<String>,
     pub limits: Option<String>,
     pub manual_check: Option<String>,

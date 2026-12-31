@@ -11,3 +11,4 @@ sentihelx.toml
 /*.eval.md
 sentihelx-report.json
 sentihelx-report.sarif
+sentihelx-demo-report.*

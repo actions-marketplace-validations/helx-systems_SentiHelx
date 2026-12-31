@@ -93,6 +93,72 @@ pub fn render_report(findings: &[Finding], verdicts: &[Verdict]) -> String {
     render_report_with(findings, verdicts, "2026-01-01T00:00:00Z", &Cwes::new())
 }
 
+/// What a run found, in words: `10 problems (2 critical, 8 low), 0 OK, 2 not checked`.
+pub fn result_line(findings: &[Finding]) -> String {
+    let vulnerable: Vec<&Finding> = findings.iter().filter(|f| is_vulnerable_ran(f)).collect();
+    let ran = findings.iter().filter(|f| f.status == Status::Ran).count();
+    let levels: Vec<String> = [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+    ]
+    .into_iter()
+    .map(|s| (s, vulnerable.iter().filter(|f| f.severity == s).count()))
+    .filter(|(_, n)| *n > 0)
+    .map(|(s, n)| format!("{n} {}", severity_text(s)))
+    .collect();
+    let levels = if levels.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", levels.join(", "))
+    };
+    format!(
+        "{} problem{}{levels}, {} OK, {} not checked",
+        vulnerable.len(),
+        if vulnerable.len() == 1 { "" } else { "s" },
+        ran - vulnerable.len(),
+        findings.len() - ran
+    )
+}
+
+/// The rationale of every finding when no LLM was asked for (`LlmError::NotConfigured`).
+const NO_LLM: &str = "triage unavailable: no LLM configured";
+
+/// Without an LLM every finding is `needs_review`, which says nothing. One that was asked and failed is said where there is
+/// something to review.
+fn shows_label(f: &Finding, v: &Verdict) -> bool {
+    v.source != Source::LlmUnavailable || (is_vulnerable_ran(f) && v.rationale != NO_LLM)
+}
+
+/// The problems and what each one means, worst first: where a reader starts.
+fn render_problems(findings: &[&Finding]) -> String {
+    let mut problems: Vec<&&Finding> = findings.iter().filter(|f| is_vulnerable_ran(f)).collect();
+    if problems.is_empty() {
+        return String::new();
+    }
+    problems.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    let mut out = String::from("## Problems, worst first\n\n");
+    for f in problems {
+        let evidence = f.evidence.split(" | ").next().unwrap_or_default();
+        let found = match &f.impact {
+            Some(impact) => format!(
+                "{impact} Found: {}.",
+                evidence.trim_start_matches("VULNERABLE: ")
+            ),
+            None => evidence.to_owned(),
+        };
+        out.push_str(&format!(
+            "- **{}** {}: {}\n",
+            severity_text(f.severity),
+            clean(&f.test_id),
+            clean(&found)
+        ));
+    }
+    out.push_str("\nEach one has its section below, with how to fix it and how to check it by hand: do that before you act on it.\n\n");
+    out
+}
+
 /// "Scope and limits" section: everything comes from `Finding.status` and fixed text, never from the LLM.
 fn render_scope(findings: &[&Finding]) -> String {
     let ran: Vec<&str> = findings
@@ -145,21 +211,31 @@ pub fn render_report_with(
 
     let mut out = String::from("# sentihelx report\n\n");
     out.push_str(&format!("Date (UTC): {}\n", clean(generated_at)));
-    out.push_str(&format!("Findings: {}\n\n", findings.len()));
+    out.push_str(&format!("Result: {}\n\n", result_line(findings)));
 
-    let non_llm = verdicts.iter().filter(|v| v.source != Source::Llm).count();
+    let verdict_of = |f: &Finding| verdicts.iter().find(|v| v.finding_id == f.id);
+    let non_llm = ordered
+        .iter()
+        .filter(|f| verdict_of(f).is_some_and(|v| shows_label(f, v) && v.source != Source::Llm))
+        .count();
     if non_llm > 0 {
         out.push_str(&format!(
             "> Warning: {non_llm} verdict(s) do not come from the LLM (triage degraded or unavailable). Treat as `needs_review` until reviewed by hand.\n\n"
         ));
     }
 
+    out.push_str(&render_problems(&ordered));
     out.push_str(&render_scope(&ordered));
     for f in ordered {
         out.push_str(&format!(
-            "## {} ({})\n\n",
+            "## {} ({}): {}\n\n",
             clean(&f.test_id),
-            clean(&f.category)
+            clean(&f.category),
+            match f.status {
+                Status::Ran if is_vulnerable_ran(f) => "problem",
+                Status::Ran => "OK",
+                _ => "not checked",
+            }
         ));
         out.push_str(&format!("- ID: {}\n", clean(&f.id)));
         out.push_str(&format!("- Severity: {}\n", severity_text(f.severity)));
@@ -168,7 +244,8 @@ pub fn render_report_with(
         }
         let auth = if f.authenticated { " [auth]" } else { "" };
         out.push_str(&format!("- Status: {}{auth}\n", status_text(&f.status)));
-        match verdicts.iter().find(|v| v.finding_id == f.id) {
+        match verdict_of(f) {
+            Some(v) if !shows_label(f, v) => {}
             Some(v) => {
                 out.push_str(&format!("- Label: {}\n", label_text(v.label)));
                 out.push_str(&format!("- Verdict source: {}\n", source_text(&v.source)));
@@ -176,12 +253,15 @@ pub fn render_report_with(
             }
             None => out.push_str("- Verdict: absent\n"),
         }
-        out.push_str(&format!("- Request: {}\n", clean(&f.request)));
-        out.push_str(&format!("- Response: {}\n", clean(&f.response)));
+        out.push_str(&format!("- Request: {}\n", clean(f.request.trim_end())));
+        out.push_str(&format!("- Response: {}\n", clean(f.response.trim_end())));
         out.push_str(&format!("- Evidence: {}\n", clean(&f.evidence)));
         if is_vulnerable_ran(f) {
             if !f.issues.is_empty() {
                 out.push_str(&format!("- Issues: {}\n", clean(&f.issues.join(", "))));
+            }
+            if let Some(impact) = &f.impact {
+                out.push_str(&format!("- Why it matters: {}\n", clean(impact)));
             }
             if let Some(fix) = &f.fix {
                 out.push_str(&format!("- Suggested fix: {}\n", clean(fix)));
@@ -446,6 +526,7 @@ fn json_findings(
                 "label": v.map(|v| label_text(v.label)),
                 "source": v.map(|v| source_code(&v.source)),
                 "rationale": v.map(|v| strip_ansi(&v.rationale)),
+                "impact": opt_clean(&f.impact),
                 "fix": opt_clean(&f.fix),
                 "limits": opt_clean(&f.limits),
                 "manual_check": opt_clean(&f.manual_check),
@@ -556,6 +637,9 @@ pub fn render_sarif_with(
         seen.push(&f.test_id);
         let name = format!("{} ({})", strip_ansi(&f.test_id), strip_ansi(&f.category));
         let mut help: Vec<String> = Vec::new();
+        if let Some(impact) = opt_clean(&f.impact) {
+            help.push(format!("Why it matters: {impact}"));
+        }
         if let Some(fix) = opt_clean(&f.fix) {
             help.push(format!("Fix: {fix}"));
         }
@@ -786,6 +870,7 @@ mod tests {
             request: "GET /x".to_string(),
             response: "200 OK".to_string(),
             evidence: "evidence".to_string(),
+            impact: None,
             fix: None,
             limits: None,
             manual_check: None,
@@ -1033,6 +1118,7 @@ mod tests {
     fn render_report_renders_fix_and_reference_only_when_vulnerable_and_present() {
         let mut f_vuln = finding(0, "T0#0", Status::Ran);
         f_vuln.evidence = "VULNERABLE: header missing".into();
+        f_vuln.impact = Some("Anyone can do Y".into());
         f_vuln.fix = Some("Configure directive X".into());
         f_vuln.reference = Some("https://example.com/ref".into());
         f_vuln.limits = Some("May be a login page".into());
@@ -1040,6 +1126,7 @@ mod tests {
 
         let mut f_ok = finding(1, "T1#0", Status::Ran);
         f_ok.evidence = "OK: header present".into();
+        f_ok.impact = Some("Impact must not appear".into());
         f_ok.fix = Some("Must not appear".into());
         f_ok.reference = Some("https://example.com/no".into());
         f_ok.limits = Some("Limits must not appear".into());
@@ -1049,6 +1136,8 @@ mod tests {
         f_no_fix.evidence = "VULNERABLE: another failure".into();
 
         let out = render_report(&[f_vuln, f_ok, f_no_fix], &[]);
+        assert!(out.contains("- Why it matters: Anyone can do Y"));
+        assert!(!out.contains("Impact must not appear"));
         assert!(out.contains("- Suggested fix: Configure directive X"));
         assert!(out.contains("- Reference: https://example.com/ref"));
         assert!(!out.contains("Must not appear"));
@@ -1124,12 +1213,13 @@ mod tests {
         f.response = hostile("response");
         f.evidence = hostile("evidence");
         f.issues = vec![hostile("issue")];
+        f.impact = Some(hostile("impact"));
         f.fix = Some(hostile("fix"));
         f.limits = Some(hostile("limits"));
         f.manual_check = Some(hostile("manual"));
         f.reference = Some(hostile("reference"));
         let json = render_json(std::slice::from_ref(&f), &[]);
-        assert!(json.contains("# evidence") && json.contains("# fix"));
+        assert!(json.contains("# evidence") && json.contains("# impact") && json.contains("# fix"));
         assert!(
             !json.contains("\\u001b") && !json.contains("[31m"),
             "{json}"
@@ -1140,6 +1230,7 @@ mod tests {
             "response",
             "evidence",
             "issue",
+            "impact",
             "fix",
             "limits",
             "manual",
@@ -1149,6 +1240,76 @@ mod tests {
             assert!(!out.contains(&format!("\n# {name}")), "{name}: {out}");
         }
         assert!(!out.contains('\u{1b}'), "{out}");
+    }
+
+    /// Who opens the report first reads what is wrong and where to start, not twelve sections.
+    #[test]
+    fn render_report_starts_with_the_problems_worst_first() {
+        let vulnerable = |order, severity, impact: Option<&str>| {
+            let mut f = finding(order, &format!("T{order}#0"), Status::Ran);
+            f.severity = severity;
+            f.evidence = format!("VULNERABLE: found {order}");
+            f.impact = impact.map(str::to_owned);
+            f
+        };
+        let mut ok = finding(2, "T2#0", Status::Ran);
+        ok.evidence = "OK: nothing".into();
+        let findings = [
+            vulnerable(0, Severity::Low, Some("A small thing.")),
+            vulnerable(1, Severity::Critical, None),
+            ok,
+            finding(3, "T3#0", Status::NotRun("no reason".into())),
+        ];
+        let result = "2 problems (1 critical, 1 low), 1 OK, 1 not checked";
+        assert_eq!(result_line(&findings), result);
+        let out = render_report(&findings, &[]);
+        assert!(
+            out.contains(&format!("\nResult: {result}\n\n## Problems, worst first\n\n- **critical** T1: VULNERABLE: found 1\n- **low** T0: A small thing. Found: found 0.\n\n")),
+            "{out}"
+        );
+        assert_eq!(
+            result_line(&findings[1..2]),
+            "1 problem (1 critical), 0 OK, 0 not checked"
+        );
+        let clean = render_report(&findings[2..], &[]);
+        assert!(
+            clean.contains("Result: 0 problems, 1 OK, 1 not checked"),
+            "{clean}"
+        );
+        assert!(!clean.contains("## Problems"), "{clean}");
+    }
+
+    /// Without an LLM a check with no problem is not `needs_review`: there is nothing to review.
+    #[test]
+    fn render_report_labels_only_what_there_is_to_review() {
+        let mut problem = finding(0, "T0#0", Status::Ran);
+        problem.evidence = "VULNERABLE: x".into();
+        let findings = [
+            problem,
+            finding(1, "T1#0", Status::Ran),
+            finding(2, "T2#0", Status::NotRun("no reason".into())),
+        ];
+        let labels = |source: Source, rationale: &str| {
+            let verdicts: Vec<Verdict> = findings
+                .iter()
+                .map(|f| verdict(&f.id, Label::NeedsReview, rationale, source.clone()))
+                .collect();
+            let out = render_report(&findings, &verdicts);
+            (
+                out.matches("- Label: needs_review").count(),
+                out.contains("Warning: 1 verdict(s) do not come from the LLM"),
+            )
+        };
+        assert_eq!(labels(Source::LlmUnavailable, NO_LLM), (0, false));
+        // Asked and failed: that is worth a warning.
+        let failed = "triage unavailable: exit 3";
+        assert_eq!(labels(Source::LlmUnavailable, failed), (1, true));
+        assert_eq!(labels(Source::Llm, ""), (3, false));
+        // A label that the LLM left out is worth saying on any finding.
+        assert_eq!(
+            labels(Source::Degraded(DegradedReason::Missing), ""),
+            (3, false)
+        );
     }
 
     #[test]
@@ -1368,6 +1529,7 @@ mod tests {
         let mut vuln = finding(2, "T2#0", Status::Ran);
         vuln.severity = Severity::Critical;
         vuln.evidence = "VULNERABLE: header missing".into();
+        vuln.impact = Some("Anyone can Y".into());
         vuln.fix = Some("Configure X".into());
         vuln.limits = Some("May be a login page".into());
         vuln.manual_check = Some("Open it in a private window".into());
@@ -1412,20 +1574,20 @@ mod tests {
         let expected = serde_json::json!([
             {"id":"T0#0","test_id":"T0","category":"cat","severity":"low","status":"ran",
              "status_reason":null,"vulnerable":false,"outcome":"ok","verdict":"OK: present",
-             "label":"likely_fp","source":"llm","rationale":"noise","fix":"n/a","limits":null,"manual_check":null,"reference":null,"cwe":null},
+             "label":"likely_fp","source":"llm","rationale":"noise","impact":null,"fix":"n/a","limits":null,"manual_check":null,"reference":null,"cwe":null},
             {"id":"T1#0","test_id":"T1","category":"cat","severity":"medium","status":"not_run",
              "status_reason":"no identity","vulnerable":false,"outcome":"not_run","verdict":"evidence",
-             "label":"needs_review","source":"llm_unavailable","rationale":"","fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null},
+             "label":"needs_review","source":"llm_unavailable","rationale":"","impact":null,"fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null},
             {"id":"T2#0","test_id":"T2","category":"cat","severity":"critical","status":"ran",
              "status_reason":null,"vulnerable":true,"outcome":"vulnerable","verdict":"VULNERABLE: header missing",
-             "label":"confirmed","source":"llm","rationale":"real","fix":"Configure X","limits":"May be a login page","manual_check":"Open it in a private window",
+             "label":"confirmed","source":"llm","rationale":"real","impact":"Anyone can Y","fix":"Configure X","limits":"May be a login page","manual_check":"Open it in a private window",
              "reference":"https://developer.mozilla.org/ref","cwe":null,"issues":[]},
             {"id":"T3#0","test_id":"T3","category":"cat","severity":"high","status":"timed_out",
              "status_reason":"slow","vulnerable":false,"outcome":"timed_out","verdict":"evidence",
-             "label":"needs_review","source":"degraded_missing","rationale":"x","fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null},
+             "label":"needs_review","source":"degraded_missing","rationale":"x","impact":null,"fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null},
             {"id":"T4#0","test_id":"T4","category":"cat","severity":"high","status":"degraded",
              "status_reason":"429","vulnerable":false,"outcome":"degraded","verdict":"evidence",
-             "label":"needs_review","source":"degraded_invalid","rationale":"y","fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null}
+             "label":"needs_review","source":"degraded_invalid","rationale":"y","impact":null,"fix":null,"limits":null,"manual_check":null,"reference":null,"cwe":null}
         ]);
         assert_eq!(v["findings"], expected);
         assert_eq!(
@@ -1499,7 +1661,7 @@ mod tests {
         assert_eq!(r2["fullDescription"]["text"], "T2 (cat)");
         assert_eq!(
             r2["help"]["text"],
-            "Fix: Configure X\nLimits: May be a login page\nManual check: Open it in a private window\nReference: https://developer.mozilla.org/ref"
+            "Why it matters: Anyone can Y\nFix: Configure X\nLimits: May be a login page\nManual check: Open it in a private window\nReference: https://developer.mozilla.org/ref"
         );
         assert_eq!(r2["helpUri"], "https://developer.mozilla.org/ref");
         assert_eq!(rules[0]["help"]["text"], "Fix: n/a");
@@ -1786,6 +1948,7 @@ mod tests {
                 "cwe",
                 "fix",
                 "id",
+                "impact",
                 "label",
                 "limits",
                 "manual_check",

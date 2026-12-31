@@ -16,7 +16,7 @@ CRITIQUE  1) Dark + amber is "second generation": teal tells it apart, amber onl
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Me8tB4VhGZCv1xnKYJtgNO0/wVqLbBUSzypRf+oCUrc='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-33/R8oOLE+V1PHl9ERuuhJQo5xFBef+RqQJe1AYYOT4='; style-src 'sha256-wFVqyiP4coM5eGm11P9c5wjMEoTPSj3WAnMWv941erk='; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <!-- CSP: script and stylesheet are pinned by hash. After editing the script or the stylesheet, cargo test --test viewer prints the expected hash; put it in script-src or style-src. No unsafe-inline: there are no style attributes or script-written styles, and no report data reaches HTML. .gitattributes forces LF so the hash does not change with CRLF. -->
 <meta name="color-scheme" content="dark light">
 <title>sentihelx, report viewer</title>
@@ -426,7 +426,7 @@ function validate(d) {
       : !(isStr(f.severity) && Object.hasOwn(SEV, f.severity)) ? 'severity' : !STATUSES.includes(f.status) ? 'status'
       : typeof f.vulnerable !== 'boolean' ? 'vulnerable' : !isStr(f.verdict) ? 'verdict'
       : !(f.label === null || f.label === undefined || LABELS.includes(f.label)) ? 'label'
-      : !['source', 'rationale', 'fix', 'limits', 'manual_check', 'reference', 'status_reason', 'cwe'].every((k) => f[k] === undefined || isStrOrNull(f[k])) ? 'optional text'
+      : !['source', 'rationale', 'impact', 'fix', 'limits', 'manual_check', 'reference', 'status_reason', 'cwe'].every((k) => f[k] === undefined || isStrOrNull(f[k])) ? 'optional text'
       : null;
     if (bad) return 'Finding ' + (i + 1) + ' does not meet the contract (field ' + bad + ').';
   }
@@ -757,6 +757,7 @@ function row(x) {
   pair(null, 'Rationale', e.isDegraded ? null : f.rationale);
   const found = dl;
   dl = el('dl');
+  pair('fixrow', 'Why it matters', f.impact);
   pair('fixrow', 'How to fix', f.fix);
   pair(null, 'Check it by hand', f.manual_check);
   pair(null, 'What it cannot tell', f.limits);

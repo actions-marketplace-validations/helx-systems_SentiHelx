@@ -37,6 +37,8 @@ pub struct TestDef {
     #[serde(default = "enabled_default")]
     pub enabled: bool,
     pub reason: Option<String>,
+    /// What the problem lets someone do, for a reader who knows nothing about security; fixed report text.
+    pub impact: Option<String>,
     pub fix: Option<String>,
     /// What the check cannot tell apart; fixed report text from the catalog (never from the LLM).
     pub limits: Option<String>,
@@ -2061,9 +2063,19 @@ allowed_methods = ["GET"]
     }
 
     #[test]
-    fn config_real_catalog_declares_limits_and_manual_check_on_every_active_check() {
+    fn config_real_catalog_declares_the_texts_a_reader_needs_on_every_active_check() {
         let cat = load_catalog(CATALOG).unwrap();
         for t in cat.tests.iter().filter(|t| t.enabled) {
+            assert!(
+                t.impact.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                "{} without impact",
+                t.id
+            );
+            assert!(
+                t.fix.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                "{} without fix",
+                t.id
+            );
             assert!(
                 t.limits.as_deref().is_some_and(|s| !s.trim().is_empty()),
                 "{} without limits",
