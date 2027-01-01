@@ -1209,16 +1209,33 @@ fn run_target(
         }
         // A finding may be excused (by the baseline or `--trust-llm-fp`), but not the probes its check could not send:
         // a new problem may be behind them.
-        let has_incomplete = findings.iter().any(|f| {
-            let cut = |s: &Status| matches!(s, Status::TimedOut(_) | Status::Degraded(_));
-            f.severity >= min_sev && (cut(&f.status) || f.partial.as_ref().is_some_and(cut))
-        });
-        if has_incomplete {
+        // Each reason once, with its checks: one that is `VULNERABLE` shows nowhere else what it could not ask.
+        let mut incomplete: Vec<(&str, Vec<&str>)> = Vec::new();
+        for f in findings.iter().filter(|f| f.severity >= min_sev) {
+            let why = [Some(&f.status), f.partial.as_ref()]
+                .into_iter()
+                .flatten()
+                .find_map(|s| match s {
+                    Status::TimedOut(why) | Status::Degraded(why) => Some(why.as_str()),
+                    _ => None,
+                });
+            let Some(why) = why else { continue };
+            match incomplete.iter_mut().find(|(known, _)| *known == why) {
+                Some((_, ids)) => ids.push(&f.test_id),
+                None => incomplete.push((why, vec![&f.test_id])),
+            }
+        }
+        if !incomplete.is_empty() {
+            let named: Vec<String> = incomplete
+                .iter()
+                .map(|(why, ids)| format!("{} ({why})", ids.join(", ")))
+                .collect();
             return Err(CliError::new(
                 EXIT_INCOMPLETE,
                 format!(
-                    "scan incomplete for checks with severity >= {}",
-                    severity_text(Severity::from(threshold))
+                    "scan incomplete for checks with severity >= {}: {}",
+                    severity_text(Severity::from(threshold)),
+                    strip_ansi(&named.join("; "))
                 ),
             ));
         }

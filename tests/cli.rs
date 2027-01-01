@@ -5445,6 +5445,37 @@ fn fail_on_exits_5_when_the_whole_site_starts_to_answer_500() {
     );
 }
 
+/// A finding excused by the baseline prints as `VULNERABLE`: without the names, nothing says what is incomplete or why.
+#[test]
+fn the_exit_5_error_names_the_incomplete_checks_and_why() {
+    use std::sync::atomic::AtomicBool;
+    let (breaks, down) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let when = breaks.clone();
+    let t = serve(move |req| {
+        if down.load(Ordering::SeqCst) {
+            return http("500 Internal Server Error", "", "boom");
+        }
+        if req.starts_with("GET /.env ") {
+            down.store(when.load(Ordering::SeqCst), Ordering::SeqCst);
+            return http("200 OK", "", "SECRET_KEY=x\n");
+        }
+        if req.starts_with("GET / ") {
+            return http("200 OK", "", "home");
+        }
+        http("404 Not Found", "", "no")
+    });
+    let env = Env::new(t.port, false);
+    let base = ["--yes", "--only", "exposure", "--format", "json"];
+    let o = env.scan(&env.url(), &base, &[("SENTIHELX_REPORT", "base.json")]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    breaks.store(true, Ordering::SeqCst);
+    let gate = ["--baseline", "base.json", "--fail-on", "high"];
+    let o = env.scan(&env.url(), &[&base[..], &gate[..]].concat(), &[]);
+    assert_eq!(code(&o), 5, "{}", err(&o));
+    let said = "scan incomplete for checks with severity >= high: exposed-files (the whole site answers 500";
+    assert!(err(&o).contains(said), "{}", err(&o));
+}
+
 #[test]
 fn a_report_over_a_file_the_command_reads_exits_1_before_any_request() {
     let t = target_server();
