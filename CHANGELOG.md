@@ -4,6 +4,8 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
 A CI job that is green today can turn red, with exit 5, if the app it scans is broken: see the first entry.
 
 ### Changed
@@ -364,6 +366,7 @@ First public release.
 - `scripts/demo_target.py`, a local server with deliberate flaws for trying the tool.
 - Binaries for Linux x86_64, macOS (arm64 and x86_64) and Windows x86_64 on the GitHub Releases page.
 
+[0.7.1]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.7.1
 [0.7.0]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.7.0
 [0.6.1]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.6.1
 [0.6.0]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.6.0
