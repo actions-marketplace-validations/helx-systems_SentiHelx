@@ -444,7 +444,7 @@ struct Log {
     notes: Vec<String>,
     /// Keys of the problems the check found (`Finding.issues`).
     issues: Vec<String>,
-    /// The last path that answered 500.
+    /// The first path that answered 500 since the app was last seen to work (see `app_answers`).
     broke: Option<String>,
     /// What the check could not judge (`Finding.partial`).
     partial: Option<Status>,
@@ -806,7 +806,7 @@ impl<'a> Ctx<'a> {
             ));
         }
         if resp.status == 500 {
-            log.broke = Some(asked.to_string());
+            log.broke.get_or_insert_with(|| asked.to_string());
         }
         if resp.status == 429 {
             return Err(Stop::Degraded(
@@ -867,7 +867,14 @@ impl<'a> Ctx<'a> {
                 "{path} answered {status} and GET is not in allowed_methods, so whether the whole site does cannot be told: allow it"
             )));
         }
-        let (home, other) = self.unrelated_page(log, path);
+        if status == 500 {
+            return self.app_answers(log, path);
+        }
+        let other = if self.is_home(path) {
+            random_page(log)
+        } else {
+            self.home().to_string()
+        };
         let second = self.exec(log, "GET", &other, headers)?.status;
         if second == status {
             if matches!(status, 404 | 410) {
@@ -880,26 +887,44 @@ impl<'a> Ctx<'a> {
                 log.credential_hint(status)
             )));
         }
-        Ok((path != home).then_some(second))
+        Ok((!self.is_home(path)).then_some(second))
     }
 
-    /// The home page of the target, and the page to ask next to `path`: that one, or a random one if `path` is it.
-    fn unrelated_page(&self, log: &mut Log, path: &str) -> (&str, String) {
-        let home = self
-            .target
+    /// The home page of the target: `/`, or its own path of the headers check.
+    fn home(&self) -> &str {
+        self.target
             .paths
             .get("headers-security-basic")
-            .map_or("/", String::as_str);
-        if path != home {
-            return (home, home.to_string());
-        }
-        let random = nonce();
-        log.probes.push(random.clone());
-        (home, format!("/sentihelx-{random}"))
+            .map_or("/", String::as_str)
     }
 
-    /// A 500 on one route is an answer of the app. If an unrelated page answers it too, the app broke, maybe halfway
-    /// through the scan: the check is as incomplete as with a 502, whatever it made of its other answers.
+    fn is_home(&self, path: &str) -> bool {
+        let route = |p: &str| p.split('?').next().map(str::to_string);
+        route(path) == route(self.home())
+    }
+
+    /// Asked when `path` answered 500, which alone is an answer of the app: one route can fail, and many apps answer 500
+    /// to any route or method they do not know. The app is down if a GET of its home page answers 500 too and, when
+    /// `path` is the home page, so does a random one. Without an `Origin`: a CORS allowlist may refuse one with a 500 on
+    /// every route. Returns the status of the home page if `path` is another.
+    fn app_answers(&self, log: &mut Log, path: &str) -> Result<Option<u16>, Stop> {
+        let is_home = self.is_home(path);
+        let home = self.exec(log, "GET", self.home(), vec![])?.status;
+        if home == 500 {
+            let random = random_page(log);
+            if !is_home || self.exec(log, "GET", &random, vec![])?.status == 500 {
+                return Err(Stop::Degraded(
+                    "the whole site answers 500: the app is broken, or broke during the scan. Fix it or restart it, then scan again".into(),
+                ));
+            }
+        }
+        // Settled up to here: only a later 500 asks again.
+        log.broke = None;
+        Ok((!is_home).then_some(home))
+    }
+
+    /// An app that broke, maybe halfway through the scan, leaves the check as incomplete as a 502 does, whatever it made
+    /// of its other answers.
     fn unless_down(&self, result: Result<String, Stop>, log: &mut Log) -> Result<String, Stop> {
         let Some(path) = log.broke.take() else {
             return result;
@@ -909,17 +934,12 @@ impl<'a> Ctx<'a> {
         {
             return result;
         }
-        let (_, other) = self.unrelated_page(log, &path);
         let notes = log.notes.len();
-        let answer = self.exec(log, "GET", &other, vec![]);
+        let answer = self.app_answers(log, &path);
         // Its redirect, if any, says nothing about the check.
         log.notes.truncate(notes);
-        let stop = match answer {
-            Ok(r) if r.status == 500 => Stop::Degraded(
-                "the whole site answers 500: the app is broken, or broke during the scan. Fix it or restart it, then scan again".into(),
-            ),
-            Err(stop @ (Stop::Degraded(_) | Stop::TimedOut(_))) => stop,
-            _ => return result,
+        let Err(stop @ (Stop::Degraded(_) | Stop::TimedOut(_))) = answer else {
+            return result;
         };
         match result {
             Ok(verdict) if is_vulnerable(&verdict) => {
@@ -1277,10 +1297,13 @@ impl<'a> Ctx<'a> {
         if let Some(at) = suffix_at.filter(|_| !found.iter().any(|(k, _)| *k == "any-origin")) {
             let rest = host.as_deref().unwrap_or_default();
             match shared_parent(rest, &port, |origin| {
-                Ok(reflects_with_credentials(
-                    &ask(log, suffix_method, origin)?,
-                    origin,
-                ))
+                let r = ask(log, suffix_method, origin)?;
+                let allowed = reflects_with_credentials(&r, origin);
+                // Some apps refuse an origin with a 500: that is an answer, unless the app broke.
+                if !allowed && r.status == 500 && config::method_allowed(self.target, "GET") {
+                    self.app_answers(log, path)?;
+                }
+                Ok(allowed)
             }) {
                 // Allowed from just outside the parent too: a finding, shown with that origin.
                 Ok(Some((_, Some(origin)))) => outside = Some(origin),
@@ -1376,6 +1399,12 @@ impl<'a> Ctx<'a> {
             return Err(Stop::NotRun(format!(
                 "the protected path answers {} with no body, so there is no content to judge: point [target.paths] at the page or API route that shows data",
                 protected.status
+            )));
+        }
+        if protected.is_2xx() && baseline.status >= 500 {
+            return Err(Stop::NotRun(format!(
+                "a path that does not exist answers {}, so there is nothing to compare the protected page with: open it without a session and check by hand",
+                baseline.status
             )));
         }
         let distinct = !baseline.is_2xx() || protected.body != baseline.body;
@@ -1482,6 +1511,12 @@ impl<'a> Ctx<'a> {
             // Anyone reads a public resource: asked only here, so a normal scan sends three requests.
             let path = tpl.replace("{id}", &a.resource_id);
             let anonymous = self.exec(log, &t.method, &path, vec![])?;
+            if anonymous.status >= 500 {
+                return Err(Stop::NotRun(format!(
+                    "identity B read A's resource, and without any credential it answers {}, so whether it is public cannot be told: check the server log",
+                    anonymous.status
+                )));
+            }
             if anonymous.is_2xx() && anonymous.body == a_own.body {
                 return Err(Stop::NotRun(
                     "the resource is public (it answers the same without any credential): use a private one as identity A's resource_id".into(),
@@ -1761,6 +1796,11 @@ impl<'a> Ctx<'a> {
             }
         }
         if !hits.is_empty() {
+            if broken > 0 {
+                log.partial(Status::NotRun(format!(
+                    "{broken} probe(s) got a server error"
+                )));
+            }
             if forwarded {
                 log.partial(Status::NotRun(
                     "a parameter went on to a page that was not asked".into(),
@@ -1946,6 +1986,13 @@ fn is_sign_in_segment(segment: &str) -> bool {
         .iter()
         .any(|start| name.starts_with(start))
         || ["auth", "oauth", "oauth2", "session", "sessions", "sso"].contains(&name.as_str())
+}
+
+/// A path that no app has.
+fn random_page(log: &mut Log) -> String {
+    let random = nonce();
+    log.probes.push(random.clone());
+    format!("/sentihelx-{random}")
 }
 
 /// The highest parent domain of `host` whose subdomains are all reflected with credentials (`reflects`), with the
@@ -8045,6 +8092,217 @@ path_template = \"/r/{id}\"",
             None,
         );
         assert!(f.evidence.starts_with("VULNERABLE"), "{:?}", f.status);
+    }
+
+    fn degraded(f: &Finding) -> bool {
+        matches!(&f.status, Status::Degraded(why) if why.contains("whole site"))
+    }
+
+    /// Plenty of healthy apps answer 500 to a route or a method they do not know.
+    #[test]
+    fn runner_a_catch_all_500_on_a_live_site_is_not_the_whole_site() {
+        for (check, method, path) in [
+            ("methods_allow_dangerous", "OPTIONS", "path = \"/\""),
+            ("methods_trace_enabled", "TRACE", "path = \"/\""),
+            ("cors_matrix", "OPTIONS", "path = \"/\""),
+            ("cors_matrix", "OPTIONS", "path = \"/api/*\""),
+            ("auth_bypass_baseline", "GET", "path = \"/admin\""),
+            ("exposed_files", "GET", "path = \"/\""),
+            ("security_headers", "GET", "path = \"/\""),
+            ("open_redirect_param", "GET", "path = \"/login\""),
+        ] {
+            let fx = spawn(|r| {
+                if r.method == "GET" && r.path == "/" {
+                    reply(200, &[], "home")
+                } else {
+                    reply(500, &[("Allow", "GET")], "error")
+                }
+            });
+            let mut t = target(format!("http://{}", fx.addr), None);
+            t.allowed_methods.push("TRACE".into());
+            let f = run(&catalog(check, method, path), &t, fx.addr, NOW, &mut |_| {}).remove(0);
+            let text = format!("{:?} {:?}", f.status, f.partial);
+            assert!(!text.contains("whole site"), "{check} {path}: {text}");
+        }
+    }
+
+    /// The `cors` package of Express with a callback that fails: an API that works answers 500 to an origin that is not
+    /// on its list, its own included, on every route.
+    #[test]
+    fn runner_cors_refused_with_a_500_on_every_route_is_not_the_whole_site() {
+        let fx = spawn(|r| match r.h("origin") {
+            Some(_) => reply(500, &[], "Not allowed by CORS"),
+            None => reply(200, &[], "{}"),
+        });
+        let f = cors(&fx);
+        assert!(!not_run_why(&f).contains("whole site"), "{f:?}");
+    }
+
+    /// The database is down, and the router still answers 404 to what does not exist.
+    #[test]
+    fn runner_a_site_is_down_when_the_home_page_and_another_route_answer_500() {
+        let fx = spawn(|r| match r.path.as_str() {
+            "/" | "/api/*" | "/login" | "/metrics" => reply(500, &[], "db"),
+            p if p.starts_with("/login?") => reply(500, &[], "db"),
+            _ => reply(404, &[], "nf"),
+        });
+        let f = cors(&fx);
+        assert!(degraded(&f), "{:?}", f.status);
+        // `/metrics` broke before the home page did.
+        let f = run_one("exposed_files", "GET", "path = \"/\"", &fx, None);
+        assert!(degraded(&f), "{:?}", f.status);
+        let f = open_redirect(&fx);
+        assert!(degraded(&f), "{:?}", f.status);
+    }
+
+    /// Only the home page is broken: no check that reads it says that the whole site is.
+    #[test]
+    fn runner_a_500_on_the_home_page_alone_is_not_the_whole_site() {
+        for (check, method, path) in [
+            ("open_redirect_param", "GET", "path = \"/\""),
+            ("security_headers", "GET", "path = \"/\""),
+            ("cors_matrix", "OPTIONS", "path = \"/\""),
+            ("methods_allow_dangerous", "OPTIONS", "path = \"/\""),
+        ] {
+            let fx = spawn(|r| {
+                if r.path.split('?').next() == Some("/") {
+                    reply(500, &[], "boom")
+                } else {
+                    reply(404, &[], "nf")
+                }
+            });
+            let f = run_one(check, method, path, &fx, None);
+            let text = format!("{:?} {:?}", f.status, f.partial);
+            assert!(!text.contains("whole site"), "{check}: {text}");
+        }
+    }
+
+    /// `app` until the request that `last` picks has been answered; from then on everything answers 500.
+    fn falls_after(
+        last: impl Fn(&Req) -> bool + Send + Sync + 'static,
+        app: impl Fn(&Req) -> Option<Reply> + Send + Sync + 'static,
+    ) -> Fixture {
+        let down = AtomicBool::new(false);
+        spawn(move |r| {
+            if down.load(Ordering::SeqCst) {
+                return reply(500, &[], "boom");
+            }
+            down.store(last(r), Ordering::SeqCst);
+            app(r)
+        })
+    }
+
+    #[test]
+    fn runner_auth_bypass_has_nothing_to_compare_with_a_server_error() {
+        let admin =
+            |fx: &Fixture| run_one("auth_bypass_baseline", "GET", "path = \"/admin\"", fx, None);
+        // A healthy single-page app, and the same one when it breaks after the protected path.
+        let spa = |_: &Req| reply(200, &[], "<h1>My app</h1>");
+        let f = admin(&spawn(spa));
+        assert!(f.evidence.starts_with("OK"), "{:?}", f.status);
+        let f = admin(&falls_after(|r| r.path == "/admin", spa));
+        assert!(degraded(&f), "{:?} {}", f.status, f.evidence);
+        // Only what does not exist answers 500.
+        let f = admin(&spawn(|r| match r.path.as_str() {
+            "/" | "/admin" => reply(200, &[], "<h1>My app</h1>"),
+            _ => reply(500, &[], "boom"),
+        }));
+        assert!(not_run_why(&f).contains("nothing to compare"), "{f:?}");
+        // A refusal needs no comparison.
+        let f = admin(&spawn(|r| match r.path.as_str() {
+            "/" => reply(200, &[], "home"),
+            "/admin" => reply(403, &[], "no"),
+            _ => reply(500, &[], "boom"),
+        }));
+        assert!(f.evidence.starts_with("OK"), "{:?}", f.status);
+    }
+
+    #[test]
+    fn runner_idor_without_an_answer_to_the_anonymous_probe_is_no_finding() {
+        let idor = |fx: &Fixture| {
+            run_one(
+                "idor_cross_identity",
+                "GET",
+                IDOR_LINE,
+                fx,
+                Some(auth(None)),
+            )
+        };
+        let public = |r: &Req| reply(200, &[], &format!("repository {}", r.path));
+        let cross = |r: &Req| {
+            r.path.contains("42") && r.h("cookie").is_some_and(|c| c.contains("TOPSECRET-b"))
+        };
+        let f = idor(&falls_after(cross, public));
+        assert!(degraded(&f), "{:?} {}", f.status, f.evidence);
+        // The route fails without a session, and the rest of the site is fine.
+        let f = idor(&spawn(move |r| {
+            if r.path != "/" && r.h("cookie").is_none() {
+                reply(500, &[], "boom")
+            } else {
+                public(r)
+            }
+        }));
+        assert!(not_run_why(&f).contains("without any credential"), "{f:?}");
+    }
+
+    /// Which parents of the host are allowed decides if the suffix is a finding: an app that broke did not refuse them.
+    #[test]
+    fn runner_cors_parents_asked_to_a_broken_app_are_no_finding() {
+        let scan = |fx: &Fixture| {
+            let t = target(format!("http://app.example.test:{}", fx.addr.port()), None);
+            let cat = catalog("cors_matrix", "OPTIONS", "path = \"/api/*\"");
+            run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0)
+        };
+        let suffix = |r: &Req| r.h("origin").is_some_and(|o| o.contains("evilapp"));
+        // Any subdomain of example.test, on purpose.
+        let wildcard = |r: &Req| {
+            let origin = r.h("origin").unwrap_or_default().to_string();
+            let host = origin.split(':').nth(1).unwrap_or_default();
+            if host.ends_with(".example.test") {
+                reply(
+                    200,
+                    &[
+                        ("Access-Control-Allow-Origin", &origin),
+                        ("Access-Control-Allow-Credentials", "true"),
+                    ],
+                    "",
+                )
+            } else {
+                reply(200, &[], "")
+            }
+        };
+        let f = scan(&spawn(wildcard));
+        assert!(not_run_why(&f).contains("every subdomain"), "{f:?}");
+        let f = scan(&falls_after(suffix, wildcard));
+        assert!(degraded(&f), "{:?} {}", f.status, f.evidence);
+        // Express answers 500 to an origin that its allowlist refuses: that is a refusal.
+        let f = scan(&spawn(move |r| {
+            if r.h("origin").is_some() && !suffix(r) {
+                reply(500, &[], "Not allowed by CORS")
+            } else {
+                wildcard(r)
+            }
+        }));
+        assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+    }
+
+    /// With a baseline, a parameter that could not be judged would pass for fixed.
+    #[test]
+    fn runner_open_redirect_keeps_a_finding_and_marks_the_probes_that_broke() {
+        let fx = login_server(|param, value| {
+            if param == "next" {
+                redirect_to(value)
+            } else {
+                reply(500, &[], "boom")
+            }
+        });
+        let f = open_redirect(&fx);
+        assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+        assert!(
+            matches!(&f.partial, Some(Status::NotRun(why)) if why.contains("server error")),
+            "{:?}",
+            f.partial
+        );
     }
 
     /// Anything under `status` except the paths in `up`, which answer 200.
