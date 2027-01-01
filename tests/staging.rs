@@ -438,6 +438,20 @@ fn ca_file_adds_trust_and_verification_stays_on() {
 }
 
 #[test]
+fn an_untrusted_certificate_says_so_and_what_to_do() {
+    let server = tls_server();
+    let url = https_url(&server);
+    let dir = project(&url, "");
+    let doc = report(&scan_json(dir.path(), &url, &[]));
+    let why = doc["findings"][0]["status_reason"].as_str().unwrap();
+    assert!(
+        why.contains("certificate of the target is not trusted"),
+        "{why}"
+    );
+    assert!(why.contains("set ca_file in targets.toml"), "{why}");
+}
+
+#[test]
 fn hsts_keys_reach_the_json_of_an_https_target() {
     let server = tls_server();
     let url = https_url(&server);

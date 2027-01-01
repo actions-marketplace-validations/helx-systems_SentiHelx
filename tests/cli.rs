@@ -5445,6 +5445,24 @@ fn fail_on_exits_5_when_the_whole_site_starts_to_answer_500() {
     );
 }
 
+/// Excel, a viewer or an antivirus can hold the report of the scan before.
+#[cfg(windows)]
+#[test]
+fn a_report_that_another_program_has_open_is_named_in_the_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = target_server();
+    let env = Env::new(t.port, false);
+    let path = env.dir.path().join("sentihelx-report.md");
+    std::fs::write(&path, "before").unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let lock = options.read(true).share_mode(0).open(&path).unwrap();
+    let o = env.scan(&env.url(), &["--yes", "--only", "headers"], &[]);
+    drop(lock);
+    assert_eq!(code(&o), 1, "{}", err(&o));
+    assert!(err(&o).contains("sentihelx-report.md: "), "{}", err(&o));
+    assert!(err(&o).contains("close it and scan again"), "{}", err(&o));
+}
+
 /// A finding excused by the baseline prints as `VULNERABLE`: without the names, nothing says what is incomplete or why.
 #[test]
 fn the_exit_5_error_names_the_incomplete_checks_and_why() {

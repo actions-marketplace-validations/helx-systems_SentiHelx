@@ -544,8 +544,14 @@ fn net_err(e: reqwest::Error) -> Stop {
         let refused = cause
             .and_then(|c| c.downcast_ref::<std::io::Error>())
             .is_some_and(|c| c.kind() == std::io::ErrorKind::ConnectionRefused);
+        // What the TLS library says of the certificate, and nothing else of the chain.
+        let certificate = cause
+            .map(|c| c.to_string())
+            .filter(|c| c.contains("certificate"));
         Stop::Degraded(if refused {
             "network error: connection refused, nothing is listening on that port. Start the app, or check the address and the port".into()
+        } else if let Some(why) = certificate {
+            format!("network error: the certificate of the target is not trusted ({why}). If a private authority signed it, set ca_file in targets.toml")
         } else {
             format!("network error: {e}")
         })
@@ -8213,6 +8219,22 @@ path_template = \"/r/{id}\"",
         let f = run_one("exposed_files", "GET", "path = \"/\"", &fx, None);
         assert!(degraded(&f), "{:?}", f.status);
         let f = open_redirect(&fx);
+        assert!(degraded(&f), "{:?}", f.status);
+    }
+
+    /// The preflight of the own origin breaks; the 401 of the others is what makes the check ask for the home page, which
+    /// is broken too. The home page must not take the place of the first route.
+    #[test]
+    fn runner_the_first_500_of_a_check_tells_if_the_site_is_down() {
+        let fx = spawn(|r| {
+            let foreign = r.h("origin").is_some_and(|o| !o.contains("127.0.0.1"));
+            match (r.method.as_str(), r.path.as_str()) {
+                ("OPTIONS", _) if foreign => reply(401, &[], "no"),
+                ("OPTIONS", _) | (_, "/") => reply(500, &[], "db"),
+                _ => reply(404, &[], "nf"),
+            }
+        });
+        let f = cors(&fx);
         assert!(degraded(&f), "{:?}", f.status);
     }
 
