@@ -1707,6 +1707,17 @@ const CATALOG_IDS: [&str; 13] = [
 ];
 
 #[test]
+fn a_scan_says_when_it_replaces_a_report() {
+    let t = target_server();
+    let env = Env::new(t.port, false);
+    let note = "(replaced the one that was there)";
+    let first = env.scan(&env.url(), &["--yes"], &[]);
+    assert!(!err(&first).contains(note), "{}", err(&first));
+    let second = env.scan(&env.url(), &["--yes"], &[]);
+    assert!(err(&second).contains(note), "{}", err(&second));
+}
+
+#[test]
 fn format_json_writes_report_json_by_default_and_no_markdown() {
     let t = target_server();
     let env = Env::new(t.port, false);
