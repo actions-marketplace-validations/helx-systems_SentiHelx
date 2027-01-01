@@ -23,9 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     env:
-      VERSION: "0.6.1"
-      # On Linux arm64 the action runs a scan only with a release newer than this one.
-      LAST_WITHOUT_ARM64: "0.6.1"
+      VERSION: "0.7.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,32 +34,13 @@ jobs:
         shell: bash
         env:
           INPUT_URL: http://127.0.0.1:3000
-          INPUT_VERSION: ${{ env.LAST_WITHOUT_ARM64 }}
+          INPUT_VERSION: "0.6.1" # the last one without it
           INPUT_TARGETS: README.md # only has to exist: the script stops before reading it
           INPUT_FORMAT: md
         run: |
           if out=$(bash scripts/action.sh 2>&1); then echo "$out"; echo "expected a failure"; exit 1; fi
           echo "$out"
           grep -q 'has no Linux arm64 binary' <<< "$out"
-
-      # No release has the archive yet: a stand-in curl records what the action asks for and then fails.
-      - name: A newer release is asked for the Linux arm64 archive
-        if: runner.os == 'Linux' && runner.arch == 'ARM64'
-        shell: bash
-        env:
-          INPUT_URL: http://127.0.0.1:3000
-          INPUT_VERSION: "0.7.0"
-          INPUT_TARGETS: README.md
-          INPUT_FORMAT: md
-        run: |
-          shim=$(mktemp -d)
-          printf '#!/bin/sh\nfor last; do :; done\necho "$last" >> "%s/urls"\nexit 22\n' "$shim" > "$shim/curl"
-          chmod +x "$shim/curl"
-          if out=$(PATH="$shim:$PATH" bash scripts/action.sh 2>&1); then echo "$out"; echo "expected a failure"; exit 1; fi
-          echo "$out"
-          cat "$shim/urls" || true
-          want=https://github.com/helx-systems/SentiHelx/releases/download/v0.7.0/sentihelx-v0.7.0-aarch64-unknown-linux-gnu.tar.gz
-          [ "$(cat "$shim/urls")" = "$want" ] || { echo "expected one download: $want"; exit 1; }
 
       # A test fixture for the loopback demo. A real repository commits its targets file.
       - name: Start the demo targets
@@ -77,7 +56,6 @@ jobs:
           done
 
       - name: Clean target
-        if: runner.arch != 'ARM64' || runner.os != 'Linux' || env.VERSION != env.LAST_WITHOUT_ARM64
         id: clean
         uses: ./
         with:
@@ -87,7 +65,6 @@ jobs:
           fail-on: low
 
       - name: Vulnerable target
-        if: runner.arch != 'ARM64' || runner.os != 'Linux' || env.VERSION != env.LAST_WITHOUT_ARM64
         id: vulnerable
         continue-on-error: true
         uses: ./
@@ -98,7 +75,6 @@ jobs:
           format: sarif
 
       - name: Altered sha256
-        if: runner.arch != 'ARM64' || runner.os != 'Linux' || env.VERSION != env.LAST_WITHOUT_ARM64
         id: altered
         continue-on-error: true
         uses: ./
@@ -109,7 +85,6 @@ jobs:
           sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 
       - name: Missing targets file
-        if: runner.arch != 'ARM64' || runner.os != 'Linux' || env.VERSION != env.LAST_WITHOUT_ARM64
         id: missing
         continue-on-error: true
         uses: ./
@@ -119,7 +94,6 @@ jobs:
           targets: does-not-exist.toml
 
       - name: Check the outcomes
-        if: runner.arch != 'ARM64' || runner.os != 'Linux' || env.VERSION != env.LAST_WITHOUT_ARM64
         shell: bash
         env:
           CLEAN: ${{ steps.clean.outcome }} ${{ steps.clean.outputs.exit-code }} ${{ steps.clean.outputs.report }}
