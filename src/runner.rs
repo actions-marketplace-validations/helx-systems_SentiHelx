@@ -942,7 +942,10 @@ impl<'a> Ctx<'a> {
     /// this app says no, as a 404 is for others.
     fn control_refused(&self, log: &mut Log, path: &str, status: u16) -> Result<Resp, Stop> {
         self.needs_get(path, status)?;
+        let notes = log.notes.len();
         let home = self.app_answers(log, path)?;
+        // Its redirect, if any, says nothing about the check.
+        log.notes.truncate(notes);
         // A 500 here is a broken home page of an app that works.
         if home.status > 500 {
             return Err(Stop::NotRun(format!(
@@ -1427,9 +1430,11 @@ impl<'a> Ctx<'a> {
                 protected.status
             )));
         }
-        if protected.is_2xx()
-            && baseline.status >= 500
+        let refused = protected.is_2xx() && baseline.status >= 500;
+        if refused
             && self.control_refused(log, &unknown, baseline.status)?.body == protected.body
+            // The owner can name the panel itself as the page that answers.
+            && !self.is_home(path_of(t)?)
         {
             return Err(Stop::NotRun(format!(
                 "the protected path serves the home page and a path that does not exist answers {}, so there is nothing to compare it with: open it without a session and check by hand",
@@ -8420,6 +8425,26 @@ path_template = \"/r/{id}\"",
             } else {
                 assert!(degraded(&f), "{answered}: {f:?}");
             }
+        }
+    }
+
+    /// An app with no page at `/`, whose owner named the panel as the page that answers: comparing it with itself would
+    /// hide it. And where the home page redirects to says nothing about the panel.
+    #[test]
+    fn runner_auth_bypass_does_not_mistake_the_panel_for_the_home_page() {
+        let panel = |r: &Req| match r.path.as_str() {
+            "/admin" | "/admin/" => reply(200, &[], "<h1>Users</h1>"),
+            "/welcome" => reply(302, &[("Location", "/login")], ""),
+            _ => reply(500, &[], "boom"),
+        };
+        for home in ["/admin", "/admin/", "/welcome"] {
+            let fx = spawn(panel);
+            let mut t = target(format!("http://{}", fx.addr), None);
+            t.paths.insert("headers-security-basic".into(), home.into());
+            let cat = catalog("auth_bypass_baseline", "GET", "path = \"/admin\"");
+            let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+            assert!(f.evidence.starts_with("VULNERABLE"), "{home}: {f:?}");
+            assert!(!f.evidence.contains("redirect"), "{home}: {f:?}");
         }
     }
 
