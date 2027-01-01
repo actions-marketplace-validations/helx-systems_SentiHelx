@@ -1096,7 +1096,15 @@ fn run_target(
                 if to_stdout(path) {
                     write_stdout(content)
                 } else {
-                    writer.write_report(content)
+                    writer.write_report(content).map_err(|e| {
+                        // It could be written before the scan: a viewer or an editor opened it since.
+                        let hint = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            ". If another program has it open, close it and scan again"
+                        } else {
+                            ""
+                        };
+                        std::io::Error::new(e.kind(), format!("{}: {e}{hint}", path.display()))
+                    })
                 }
             },
         );

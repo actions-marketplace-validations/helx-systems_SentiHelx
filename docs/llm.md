@@ -1,6 +1,6 @@
 # LLM labels
 
-Without an LLM, every finding gets the label `needs_review`. Add one and it labels each finding `confirmed`, `likely_fp` or `needs_review`. It never changes severity.
+Without an LLM, the Markdown report shows no labels, and every finding in the JSON and SARIF reports has the label `needs_review`. Add one and it labels each finding `confirmed`, `likely_fp` or `needs_review`. It never changes severity.
 
 ```
 sentihelx scan <url> --llm claude

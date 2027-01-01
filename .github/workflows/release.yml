@@ -72,6 +72,9 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build
+        env:
+          # Without it the .exe needs VCRUNTIME140.dll, which a clean Windows does not have.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package (Unix)
@@ -89,6 +92,8 @@ jobs:
         shell: pwsh
         run: |
           $name = "sentihelx-$env:GITHUB_REF_NAME-${{ matrix.target }}"
+          $exe = [IO.File]::ReadAllText("$PWD/target/${{ matrix.target }}/release/sentihelx.exe", [Text.Encoding]::Latin1)
+          if ($exe -match 'VCRUNTIME140') { throw 'sentihelx.exe needs the Visual C++ runtime' }
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/sentihelx.exe", README.md, LICENSE-MIT, LICENSE-APACHE, tools/report-viewer.html $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"

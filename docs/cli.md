@@ -1,6 +1,7 @@
 # Command-line reference
 
 ```
+sentihelx demo           scan a small built-in website with deliberate flaws
 sentihelx scan <url>     run the checks against a target you own and write a report
 sentihelx init <url>     add a target to targets.toml
 sentihelx checks         list the checks
@@ -132,7 +133,9 @@ A threshold above every selected, enabled check (for example `--only headers --f
 
 An error page says nothing good about the app, so a check does not say `OK` because of one. The exception is an answer that is the good news itself, such as a 401, 403 or 404 on the protected path of `auth-bypass-admin` while the rest of the site answers:
 
-- When a check gets such a status, it asks a second page: `/`, or the `[target.paths] headers-security-basic` path if the target has one (a random path when that is the page being judged). If the second page answers the same status, the whole site is behind a wall or not deployed, and the check is `not_run`; a 500 on both means that the app is broken, and the check is `degraded`. Any check that gets a 500 asks one page more to tell, so an app that breaks halfway through the scan does not pass the gate. A 500 on one route is an answer of the app and changes nothing. `auth-bypass-admin`, `exposed-files` and `cors-reflected-credentials` do not say `OK` either when `/` (or that path) answers a different error, as a server with no files does (403 at `/`, 404 elsewhere) or a firewall that starts to block halfway. An API with no page at `/` needs that override, set to a path that answers. The two CSP checks and `headers-security-basic` skip this on a 404 or 410, and `cors-reflected-credentials` asks on a 401 or 500.
+- When a check gets such a status, it asks a second page: the home page, which is `/` or the `[target.paths] headers-security-basic` path if the target has one (a random path when the home page is the one being judged). If the second page answers the same status, the whole site is behind a wall or not deployed, and the check is `not_run`. `auth-bypass-admin`, `exposed-files` and `cors-reflected-credentials` do not say `OK` either when the home page answers a different error, as a server with no files does (403 at `/`, 404 elsewhere) or a firewall that starts to block halfway. An API with no page at `/` needs that override, set to a path that answers. The two CSP checks and `headers-security-basic` skip this on a 404 or 410, and `cors-reflected-credentials` asks on a 401 or 500.
+- A 500 can come from one broken route, or from an app that answers it to any route or method it does not know. Any check that gets one asks for the home page with a plain GET. The app is broken, and the check `degraded`, if that is a 500 too and, when the home page is the one being judged, so is a random page. An app that breaks halfway through the scan therefore does not pass the gate.
+- When the app is not broken, a 5xx still is no answer to compare with. The check is `not_run` if `auth-bypass-admin` gets one from the random path while the protected path answers 2xx, if `idor-second-identity` gets one from its request without a credential (the reason says that the second identity read the record: if it is private, the problem is real), if `exposed-files` gets one from a file and not from the random path, or if `open-redirect-param` gets one from any probe and finds no redirect. If it does find one, the finding stands and is incomplete: the other parameters are not reported as `fixed`.
 - The CSP, cookie and header checks judge the page itself. If it answers 400 or more, a finding stands (and the problems it lacks are not reported as `fixed`); anything else is `not_run`. Point `[target.paths]` at a page of the app.
 - A 5xx on the protected path of `auth-bypass-admin` is `not_run`: it neither refuses nor serves the page.
 - `cors-reflected-credentials` reads the GET whenever no preflight reflects a foreign origin, so `GET` must be in `allowed_methods` and the path must answer it: a 2xx, or an answer with `Access-Control-Allow-Origin`. An error that carries CORS headers is checked against a second page too.
@@ -193,7 +196,7 @@ The first Ctrl+C stops the run and writes no report. The second ends the process
 
 ### LLM triage
 
-Without an LLM, every finding gets the label `needs_review` and the run prints a notice. With one, SentiHelx sends the redacted evidence of each finding and the check's `criterion` to the model in one call. The evidence is the request and the response headers; response bodies are not sent. The model returns a label per finding: `confirmed`, `likely_fp` or `needs_review`. It never sets severity; severity comes from the catalog.
+Without an LLM, every finding has the label `needs_review` in the JSON and SARIF reports, the Markdown report shows no labels, and the run prints a notice. With one, SentiHelx sends the redacted evidence of each finding and the check's `criterion` to the model in one call. The evidence is the request and the response headers; response bodies are not sent. The model returns a label per finding: `confirmed`, `likely_fp` or `needs_review`. It never sets severity; severity comes from the catalog.
 
 The call times out after 50 seconds. If the model fails, times out or answers out of schema, the run continues with `needs_review` labels and a warning. A failed triage does not fail the run, but `--fail-on` still applies: a check that ran `VULNERABLE` at or above the threshold exits 4, with or without a working LLM.
 
@@ -341,6 +344,7 @@ expires_at = "2099-12-31T00:00:00Z"
 | `[target.auth.identity_a]`, `[target.auth.identity_b]` | Both or neither. Only `idor-second-identity` sends these credentials. `type` is `bearer` (sent as `Authorization: Bearer <value>`) or `cookie` (`value` is sent as the `Cookie` header). `resource_id` is a single path segment. `label` and `expires_at` are optional; `expires_at` is RFC 3339. |
 | `[target.credential]` | Optional. One credential that six checks send, for a target that answers only behind a login. See [Credential](#credential). It is not `[target.auth]`: that table holds the two identities of `idor-second-identity`. |
 | `base_path` | Optional. The path prefix the app is mounted under, such as `/app`. Every request goes below it. See below. |
+| `ca_file` | Optional. A PEM file with the certificate of a private authority to trust for this target. See [Private certificate authority](#private-certificate-authority). |
 | `[target.paths]` | Replace the path a check requests, by check id. See below. |
 
 Unknown keys, a malformed `expires_at` or a misspelled table abort the load with exit 1.
@@ -420,7 +424,7 @@ An app mounted at `https://host/app/` cannot be scanned from its origin, because
 
 - Only the canonical form loads, and anything else is an error that does not repeat the value: it starts with `/`, is not `/` and does not end with `/` (to scan the root, omit the key), has no `//`, and is written with letters, digits, `.`, `_`, `~`, `-` and `/`. Case is kept (`/App` is not `/app`). A non-ASCII character is written as uppercase `%XX` bytes of valid UTF-8, such as `/%C3%B1`. A `.` or `..` segment, `;`, `?`, `#`, `\`, spaces, an encoded ASCII byte (`%2e`, `%2f`, `%3b`) and text the redactor would mask are rejected. The redactor does not recognize every token format, so never put a token in `base_path`.
 - A prefix cannot be left. A request whose path the URL parser would resolve outside the prefix (`/../x`, `/%2e%2e/x`), that has no leading `/`, or whose path (before any `?`) has a `;` or a `%XX` escape that is not a non-ASCII byte of valid UTF-8 (`%2e`, `%2f`, `%5c`, `%3b`, `%25`, `%20`, an overlong `%C0%AE`; a server may read them as a dot or a separator) is `not_run` with the reason `path leaves base_path`, and sends nothing. This applies to catalog checks, `[target.paths]` overrides and `resource_id`. The plan applies the same test, with the `resource_id` of identity A in the IDOR template.
-- Probes at the root of the host are not sent while a prefix is set: `/server-status`, `/metrics` and `/actuator/env` are requested as `/app/server-status` and so on. To check the root, use another entry without a prefix in another `targets.toml`.
+- Probes at the root of the host are not sent while a prefix is set: `/server-status`, `/metrics` and `/actuator/env` are requested as `/app/server-status` and so on. To check the root, add another entry without a prefix.
 - One origin can have several entries, one per prefix (`/app` and `/admin-app`, and one without `base_path` for the root). `scan https://host/app` scans the entry whose `base_path` is `/app` (a trailing `/` is ignored; the path must be in the canonical form above). `scan https://host` scans the entry without `base_path`, or the only entry of that origin if it has just one; with several entries and none at the root it exits 1 and lists the URLs to pass. A path that no entry has is not listed, and the error does not repeat it. `--all` scans every entry, each with its own report (the slug includes the `base_path`).
 - `sentihelx init https://host/app` writes the entry with `base_path = "/app"`; you can also write it by hand.
 - `base_path` is part of the allowlist fingerprint. A target without it keeps the fingerprint it had before the key existed.
@@ -453,7 +457,7 @@ The report shows a 12-character fingerprint: a SHA-256 prefix over what the allo
 | 2 | declined | You answered no, there was no terminal and no `--yes` or `--i-own-this`, or the command line was invalid. |
 | 3 | id-mismatch | Internal check failed: the triage verdicts do not match the findings. No report is written. This is a bug; please report it. |
 | 4 | findings | `--fail-on`: a vulnerable check at or above the threshold; with `--baseline`, one that is not `persisting` (a new problem inside a check makes it `new`). |
-| 5 | incomplete | `--fail-on`: a check at or above the threshold timed out, hit a network error, got a 429, 502, 503, 504 or 520 to 530 or had its credential rejected (401), a vulnerable one left probes without an answer, or no check at or above the threshold ran. |
+| 5 | incomplete | `--fail-on`: a check at or above the threshold timed out, hit a network error, got a 429, 502, 503, 504 or 520 to 530, answered 500 on the whole site or had its credential rejected (401), a vulnerable one left probes without an answer, or no check at or above the threshold ran. |
 | 130 | interrupted | Ctrl+C. No report is written. |
 
 With several targets the batch exit follows [Several targets](#several-targets).

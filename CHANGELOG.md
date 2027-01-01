@@ -8,8 +8,8 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 A CI job that is green today can turn red:
 
-- A 500 on the whole site makes a check `degraded`, where it was `not_run` or `OK`. With `--fail-on` that exits 5 at or above the threshold, whenever in the scan the 500 started. Scan again once the app answers.
-- `open-redirect-param` is `not_run`, where it said `OK`, when some of its probes get a server error.
+- A broken app makes a check `degraded`, where it was `not_run` or `OK`, and with `--fail-on` that exits 5 at or above the threshold. An app counts as broken when its home page and another page that a check asked for both answer 500, whenever in the scan it started. A 500 on one route, or to routes and methods that the app does not know, does not count. Scan again once the app answers.
+- `open-redirect-param` is `not_run`, where it said `OK`, when some of its probes get a server error. With `--fail-on` that exits 5 if no other check at or above the threshold ran, as with `--only redirect`. `exposed-files` is `not_run` in the same way when a file gets a server error that a random path does not. If `open-redirect-param` finds a redirect and other probes get a server error, the run is incomplete for that parameter, which a baseline lists as `not_comparable`.
 
 A script that reads the terminal output needs a look: without an LLM the summary line counts problems (`Result: 10 problems (...)`) and no longer labels, and the reasons of `not_run` are longer. They start with the same words.
 
@@ -23,13 +23,18 @@ A script that reads the terminal output needs a look: without an LLM the summary
 
 - The Markdown report starts with the problems, worst first. It used to say `Findings: 12` with nothing wrong. Each section says `problem`, `OK` or `not checked` in its title, and without an LLM no finding carries the label `needs_review`.
 - The suggested fixes say where to make the change. The texts that the LLM reads, the checks and what makes them `VULNERABLE` are the same.
-- A refused connection, a target that is not listed, a missing second identity and a method that is not allowed say what to do next.
+- A refused connection, a certificate that is not trusted, a report that another program has open, a target that is not listed, a missing second identity and a method that is not allowed say what to do next.
 - `sentihelx checks` ends each line with `needs credentials` or `no credentials`, where it said `yes` or `no`: a screen reader no longer needs the column header.
 - The README goes from installing to a first report to your own site. The details moved to `docs/`, and the LLM figures to `docs/llm.md`, with a note that they are older than the current checks.
+- The error of exit 5 names the incomplete checks and why.
+- The Windows binary no longer needs the Visual C++ runtime.
 - The crate package no longer ships the integration tests, their TLS fixtures or the repository scripts.
 
 ### Fixed
 
+- `auth-bypass-admin` and `idor-second-identity` reported a critical finding when the answer they compare with was a server error. They are `not_run`, or `degraded` if the app is broken.
+- `exposed-files` said `OK`, and a baseline listed a file as fixed, when the files answered a server error and a random path did not. It is `not_run`.
+- `cors-reflected-credentials` could report subdomains that are allowed on purpose when the app broke before it asked for their parent domain.
 - `http://localhost:<port>` works when the app listens on only one of `::1` and `127.0.0.1`. Every check failed when the first one was the other.
 - Report viewer: the empty screen offers `sentihelx demo --format json` first; commands wrap instead of being cut, and keyboard focus selects them.
 - Report viewer: a scan where no check finished says it is incomplete, without a score.
