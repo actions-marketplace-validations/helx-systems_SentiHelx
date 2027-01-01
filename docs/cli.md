@@ -18,7 +18,7 @@ SentiHelx sends requests only to URLs listed in `targets.toml` with `owner = tru
 sentihelx demo [--fixed] [--format md|json|sarif]
 ```
 
-Scans a small website with deliberate flaws that runs inside the command, and writes `sentihelx-demo-report.<format>`, which replaces the one of the run before. `--fixed` serves the same site with its flaws fixed and writes to the same name. The site listens on 127.0.0.1, on a free port, and ends with the command, also on Ctrl+C. The command takes no URL, neither reads nor writes `targets.toml`, and asks nothing, because it contacts only the site it started. It needs a version newer than 0.6.1, and it is not an MCP tool.
+Scans a small website with deliberate flaws that runs inside the command, and writes `sentihelx-demo-report.<format>`, which replaces the one of the run before. `--fixed` serves the same site with its flaws fixed and writes to the same name. The site listens on 127.0.0.1, on a free port, and ends with the command, also on Ctrl+C. The command takes no URL, neither reads nor writes `targets.toml`, and asks nothing, because it contacts only the site it started. It is not an MCP tool.
 
 ## scan
 

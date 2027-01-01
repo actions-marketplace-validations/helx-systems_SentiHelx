@@ -6,7 +6,7 @@ You use it from the terminal, or an AI agent uses it through MCP. It only sends 
 
 ## Install
 
-Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64 and arm64 (built on Ubuntu 22.04), macOS (Apple silicon and Intel) and Windows x86_64. The Linux arm64 one is newer than version 0.6.1. Each file has a `.sha256` next to it. Download both and compare them, in the folder where they are:
+Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64 and arm64 (built on Ubuntu 22.04), macOS (Apple silicon and Intel) and Windows x86_64. Each file has a `.sha256` next to it. Download both and compare them, in the folder where they are:
 
 | System | Command | It prints |
 |---|---|---|
@@ -57,8 +57,6 @@ Result: 12 problems (2 critical, 2 high, 4 medium, 4 low), 0 OK, 0 not checked
 ```
 
 `VULNERABLE` means that the check found the problem. Open `sentihelx-demo-report.md`: it starts with the problems, worst first, and for each one says what happens, why it matters and what to change. `sentihelx demo --fixed` scans the same site with its flaws fixed: `Result: 0 problems, 12 OK, 0 not checked`.
-
-`demo` is newer than version 0.6.1. With that version, follow [its own README](https://github.com/helx-systems/SentiHelx/tree/v0.6.1#try-it-in-60-seconds).
 
 ## Scan your own site
 
