@@ -868,13 +868,10 @@ impl<'a> Ctx<'a> {
         if status < 400 {
             return Ok(None);
         }
-        if !config::method_allowed(self.target, "GET") {
-            return Err(Stop::NotRun(format!(
-                "{path} answered {status} and GET is not in allowed_methods, so whether the whole site does cannot be told: allow it"
-            )));
-        }
+        self.needs_get(path, status)?;
         if status == 500 {
-            return self.app_answers(log, path);
+            let home = self.app_answers(log, path)?.status;
+            return Ok((!self.is_home(path)).then_some(home));
         }
         let other = if self.is_home(path) {
             random_page(log)
@@ -896,6 +893,15 @@ impl<'a> Ctx<'a> {
         Ok((!self.is_home(path)).then_some(second))
     }
 
+    fn needs_get(&self, path: &str, status: u16) -> Result<(), Stop> {
+        if config::method_allowed(self.target, "GET") {
+            return Ok(());
+        }
+        Err(Stop::NotRun(format!(
+            "{path} answered {status} and GET is not in allowed_methods, so whether the whole site does cannot be told: allow it"
+        )))
+    }
+
     /// The home page of the target: `/`, or its own path of the headers check.
     fn home(&self) -> &str {
         self.target
@@ -915,11 +921,11 @@ impl<'a> Ctx<'a> {
     /// Asked when `path` answered 500, which alone is an answer of the app: one route can fail, and many apps answer 500
     /// to any route or method they do not know. The app is down if a GET of its home page answers 500 too and, when
     /// `path` is the home page, so does a random one. Without an `Origin`: a CORS allowlist may refuse one with a 500 on
-    /// every route. Returns the status of the home page if `path` is another.
-    fn app_answers(&self, log: &mut Log, path: &str) -> Result<Option<u16>, Stop> {
+    /// every route. Returns the home page.
+    fn app_answers(&self, log: &mut Log, path: &str) -> Result<Resp, Stop> {
         let is_home = self.is_home(path);
-        let home = self.exec(log, "GET", self.home(), vec![])?.status;
-        if home == 500 {
+        let home = self.exec(log, "GET", self.home(), vec![])?;
+        if home.status == 500 {
             let random = random_page(log);
             if !is_home || self.exec(log, "GET", &random, vec![])?.status == 500 {
                 return Err(Stop::Degraded(
@@ -929,7 +935,25 @@ impl<'a> Ctx<'a> {
         }
         // Settled up to here: only a later 500 asks again.
         log.broke = None;
-        Ok((!is_home).then_some(home))
+        Ok(home)
+    }
+
+    /// The home page, if it shows that the app works: then the server error that the control request to `path` got is how
+    /// this app says no, as a 404 is for others.
+    fn control_refused(&self, log: &mut Log, path: &str, status: u16) -> Result<Resp, Stop> {
+        self.needs_get(path, status)?;
+        let notes = log.notes.len();
+        let home = self.app_answers(log, path)?;
+        // Its redirect, if any, says nothing about the check.
+        log.notes.truncate(notes);
+        // A 500 here is a broken home page of an app that works.
+        if home.status > 500 {
+            return Err(Stop::NotRun(format!(
+                "{path} answered {status} and the home page {}, so whether the app works cannot be told: check the server log",
+                home.status
+            )));
+        }
+        Ok(home)
     }
 
     /// An app that broke, maybe halfway through the scan, leaves the check as incomplete as a 502 does, whatever it made
@@ -1389,12 +1413,8 @@ impl<'a> Ctx<'a> {
                 )));
             }
         }
-        let baseline = self.exec(
-            log,
-            &t.method,
-            &format!("{parent}/sentihelx-{random}"),
-            vec![],
-        )?;
+        let unknown = format!("{parent}/sentihelx-{random}");
+        let baseline = self.exec(log, &t.method, &unknown, vec![])?;
         if protected.status == baseline.status {
             self.app_seen(log, path_of(t)?, protected.status, vec![])?;
         }
@@ -1410,9 +1430,14 @@ impl<'a> Ctx<'a> {
                 protected.status
             )));
         }
-        if protected.is_2xx() && baseline.status >= 500 {
+        let refused = protected.is_2xx() && baseline.status >= 500;
+        if refused
+            && self.control_refused(log, &unknown, baseline.status)?.body == protected.body
+            // The owner can name the panel itself as the page that answers.
+            && !self.is_home(path_of(t)?)
+        {
             return Err(Stop::NotRun(format!(
-                "a path that does not exist answers {}, so there is nothing to compare the protected page with: open it without a session and check by hand",
+                "the protected path serves the home page and a path that does not exist answers {}, so there is nothing to compare it with: open it without a session and check by hand",
                 baseline.status
             )));
         }
@@ -1521,10 +1546,7 @@ impl<'a> Ctx<'a> {
             let path = tpl.replace("{id}", &a.resource_id);
             let anonymous = self.exec(log, &t.method, &path, vec![])?;
             if anonymous.status >= 500 {
-                return Err(Stop::NotRun(format!(
-                    "identity B read A's resource, and without any credential it answers {}, so whether it is public cannot be told: if A's resource is private, this is a real problem",
-                    anonymous.status
-                )));
+                self.control_refused(log, &path, anonymous.status)?;
             }
             if anonymous.is_2xx() && anonymous.body == a_own.body {
                 return Err(Stop::NotRun(
@@ -1532,10 +1554,14 @@ impl<'a> Ctx<'a> {
                 ));
             }
             log.issue("cross-read");
-            Ok(format!(
+            let mut verdict = format!(
                 "VULNERABLE: identity B read identity A's resource ({})",
                 cross.status
-            ))
+            );
+            if anonymous.status >= 500 {
+                verdict += &format!("; without any credential it answers {}", anonymous.status);
+            }
+            Ok(verdict)
         } else {
             Err(Stop::NotRun(
                 "identity B received content that is neither A's resource nor its own (a timestamp or a token in the body, or an error answered with 200): open A's resource as B and check by hand".into(),
@@ -8307,7 +8333,7 @@ path_template = \"/r/{id}\"",
     }
 
     #[test]
-    fn runner_idor_without_an_answer_to_the_anonymous_probe_is_no_finding() {
+    fn runner_idor_of_an_app_that_falls_before_the_anonymous_probe_is_no_finding() {
         let idor = |fx: &Fixture| {
             run_one(
                 "idor_cross_identity",
@@ -8323,15 +8349,130 @@ path_template = \"/r/{id}\"",
         };
         let f = idor(&falls_after(cross, public));
         assert!(degraded(&f), "{:?} {}", f.status, f.evidence);
-        // The route fails without a session, and the rest of the site is fine.
+        // A public resource, and a private one that B is refused, in an app that is fine.
+        let f = idor(&spawn(public));
+        assert!(not_run_why(&f).contains("public"), "{f:?}");
         let f = idor(&spawn(move |r| {
-            if r.path != "/" && r.h("cookie").is_none() {
-                reply(500, &[], "boom")
+            if cross(r) {
+                reply(403, &[], "no")
             } else {
                 public(r)
             }
         }));
-        assert!(not_run_why(&f).contains("without any credential"), "{f:?}");
+        assert!(f.evidence.starts_with("OK"), "{f:?}");
+    }
+
+    /// Many apps break on a request without a session (`req.user.id` of nobody): the record was not handed out without
+    /// one, so B reading it is the finding. Unless the app is down, at whatever request it fell.
+    #[test]
+    fn runner_idor_stands_when_only_the_anonymous_probe_gets_a_server_error() {
+        for answered in 0..=5 {
+            let seen = AtomicUsize::new(0);
+            let fx = spawn(move |r| {
+                if seen.fetch_add(1, Ordering::SeqCst) >= answered {
+                    reply(500, &[], "boom")
+                } else if r.path == "/" {
+                    reply(200, &[], "home")
+                } else if r.h("cookie").is_none() {
+                    reply(500, &[], "user is undefined")
+                } else {
+                    reply(200, &[], &format!("record {}", r.path))
+                }
+            });
+            let f = run_one(
+                "idor_cross_identity",
+                "GET",
+                IDOR_LINE,
+                &fx,
+                Some(auth(None)),
+            );
+            if answered == 5 {
+                assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+                assert!(f.evidence.contains("without any credential"), "{f:?}");
+                assert_eq!(f.partial, None);
+            } else {
+                assert!(degraded(&f), "{answered}: {f:?}");
+            }
+        }
+    }
+
+    /// An app that answers 500 to what does not exist: for it, that is a 404.
+    #[test]
+    fn runner_auth_bypass_finds_an_open_panel_when_unknown_routes_answer_500() {
+        for answered in 0..=3 {
+            let seen = AtomicUsize::new(0);
+            let fx = spawn(move |r| {
+                if seen.fetch_add(1, Ordering::SeqCst) >= answered {
+                    return reply(500, &[], "boom");
+                }
+                match r.path.as_str() {
+                    "/" => reply(200, &[], "home"),
+                    "/admin" => reply(200, &[], "<h1>Users</h1>"),
+                    _ => reply(500, &[], "boom"),
+                }
+            });
+            let f = run_one(
+                "auth_bypass_baseline",
+                "GET",
+                "path = \"/admin\"",
+                &fx,
+                None,
+            );
+            if answered == 3 {
+                assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+                assert!(f.evidence.contains("verify by hand"), "{f:?}");
+                assert_eq!(f.partial, None);
+            } else {
+                assert!(degraded(&f), "{answered}: {f:?}");
+            }
+        }
+    }
+
+    /// An app with no page at `/`, whose owner named the panel as the page that answers: comparing it with itself would
+    /// hide it. And where the home page redirects to says nothing about the panel.
+    #[test]
+    fn runner_auth_bypass_does_not_mistake_the_panel_for_the_home_page() {
+        let panel = |r: &Req| match r.path.as_str() {
+            "/admin" | "/admin/" => reply(200, &[], "<h1>Users</h1>"),
+            "/welcome" => reply(302, &[("Location", "/login")], ""),
+            _ => reply(500, &[], "boom"),
+        };
+        for home in ["/admin", "/admin/", "/welcome"] {
+            let fx = spawn(panel);
+            let mut t = target(format!("http://{}", fx.addr), None);
+            t.paths.insert("headers-security-basic".into(), home.into());
+            let cat = catalog("auth_bypass_baseline", "GET", "path = \"/admin\"");
+            let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+            assert!(f.evidence.starts_with("VULNERABLE"), "{home}: {f:?}");
+            assert!(!f.evidence.contains("redirect"), "{home}: {f:?}");
+        }
+    }
+
+    /// Without GET, or with a home page that answers another server error, nothing shows that the app works.
+    #[test]
+    fn runner_a_control_with_a_server_error_needs_a_home_page_that_works() {
+        let app = |home: u16| {
+            move |r: &Req| match r.path.as_str() {
+                "/" => reply(home, &[], "home"),
+                "/admin" => reply(200, &[], "<h1>Users</h1>"),
+                _ => reply(500, &[], "boom"),
+            }
+        };
+        let fx = spawn(app(200));
+        let mut t = target(format!("http://{}", fx.addr), None);
+        t.allowed_methods = vec!["OPTIONS".into()];
+        let cat = catalog("auth_bypass_baseline", "OPTIONS", "path = \"/admin\"");
+        let f = run(&cat, &t, fx.addr, NOW, &mut |_| {}).remove(0);
+        assert!(not_run_why(&f).contains("GET is not in allowed"), "{f:?}");
+        let fx = spawn(app(501));
+        let f = run_one(
+            "auth_bypass_baseline",
+            "GET",
+            "path = \"/admin\"",
+            &fx,
+            None,
+        );
+        assert!(not_run_why(&f).contains("501"), "{f:?}");
     }
 
     /// Which parents of the host are allowed decides if the suffix is a finding: an app that broke did not refuse them.

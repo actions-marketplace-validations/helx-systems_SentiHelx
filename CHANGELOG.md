@@ -32,7 +32,7 @@ A script that reads the terminal output needs a look: without an LLM the summary
 
 ### Fixed
 
-- `auth-bypass-admin` and `idor-second-identity` reported a critical finding when the answer they compare with was a server error. They are `not_run`, or `degraded` if the app is broken.
+- `auth-bypass-admin` and `idor-second-identity` reported a critical finding when the app broke before the answer they compare with. They are `degraded`. If the home page shows that the app works, the finding stands, except an `/admin` that serves the home page itself in an app that answers 500 to unknown routes: that is `not_run`.
 - `exposed-files` said `OK`, and a baseline listed a file as fixed, when the files answered a server error and a random path did not. It is `not_run`.
 - `cors-reflected-credentials` could report subdomains that are allowed on purpose when the app broke before it asked for their parent domain.
 - `http://localhost:<port>` works when the app listens on only one of `::1` and `127.0.0.1`. Every check failed when the first one was the other.

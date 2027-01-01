@@ -75,6 +75,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      attestations: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
@@ -114,6 +115,16 @@ jobs:
             echo "T=$T"
             echo "NAME=$NAME"
           } >> "$GITHUB_ENV"
+
+      # The command the README documents. The archives are attested from 0.5.1 on.
+      - name: Verify that release.yml built the archive from this tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(printf '%s\n' "$TAG" v0.5.1 | sort -V | head -n1)" != v0.5.1 ]; then echo "::notice::$TAG has no attestation"; exit 0; fi
+          cd "$T/dl"
+          gh attestation verify "$NAME.$EXT" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG"
 
       - name: Extract and check the version
         shell: bash
