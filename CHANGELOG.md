@@ -4,6 +4,20 @@ All notable changes to SentiHelx are listed here. The format follows [Keep a Cha
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
+A CI job that is green today can turn red, with exit 5, if the app it scans is broken: see the first entry.
+
+### Changed
+
+- `scan` says when it replaces a report that was there.
+
+### Fixed
+
+- `--fail-on` could exit 0 with the database of the app down. `auth-bypass-admin` said `OK` because `/admin` was refused, which a router can do without the rest of the app. It now asks for the home page first, and a 5xx there makes the check `degraded`. So does one that `exposed-files` and `cors-reflected-credentials` get, which left them `not_run`. An app that always answers a 5xx at `/` needs `[target.paths] headers-security-basic`, set to a path that answers.
+- `auth-bypass-admin` and `idor-second-identity` reported a critical finding when a firewall started to block the scan, or the app broke behind a home page that still answers, before the request they compare with. `idor-second-identity` said `OK` when that happened one request earlier. They repeat a request that was served, and are `degraded` if it fails now.
+- `exposed-files` listed a file as `fixed` against a baseline when it answered a server error and a random path did too, as in a broken app. It is `not_comparable`, and the evidence says why.
+
 ## [0.7.0] - 2027-01-01
 
 ### Upgrading from 0.6.1
@@ -352,6 +366,7 @@ First public release.
 - `scripts/demo_target.py`, a local server with deliberate flaws for trying the tool.
 - Binaries for Linux x86_64, macOS (arm64 and x86_64) and Windows x86_64 on the GitHub Releases page.
 
+[0.7.1]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.7.1
 [0.7.0]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.7.0
 [0.6.1]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.6.1
 [0.6.0]: https://github.com/helx-systems/SentiHelx/releases/tag/v0.6.0

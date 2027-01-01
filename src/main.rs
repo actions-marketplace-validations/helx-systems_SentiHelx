@@ -1062,8 +1062,12 @@ fn run_target(
     let to_stdout = |path: &Path| path == Path::new("-");
     // One format that cannot be written does not cost the others; the first error is the one returned.
     let mut failed = None;
+    let mut replaced = Vec::new();
     for (format, path) in reports {
         let writer = AtomicFileWriter { path: path.clone() };
+        if !to_stdout(path) && path.exists() {
+            replaced.push(path);
+        }
         let published = triage::publish(
             &findings,
             &outcome.verdicts,
@@ -1143,7 +1147,12 @@ fn run_target(
         if to_stdout(path) {
             eprintln!("Report: written to stdout");
         } else {
-            eprintln!("Report: {}", path.display());
+            let note = if replaced.contains(&path) {
+                " (replaced the one that was there)"
+            } else {
+                ""
+            };
+            eprintln!("Report: {}{note}", path.display());
         }
     }
 

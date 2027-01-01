@@ -23,6 +23,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY: u64 = 1024 * 1024;
 /// A longer response value is not shown: a cut could leave half a secret, and masking it costs CPU.
 const MAX_SHOWN_VALUE: usize = 8 * 1024;
+const RATE_LIMITED: &str = "the target answered 429 (rate limit)";
 const EVIL_ORIGIN: &str = "https://evil.example";
 /// Checks that `dispatch` knows how to run; `config::load_catalog` rejects any other on enabled checks.
 pub const CHECKS: [&str; 12] = [
@@ -815,9 +816,7 @@ impl<'a> Ctx<'a> {
             log.broke.get_or_insert_with(|| asked.to_string());
         }
         if resp.status == 429 {
-            return Err(Stop::Degraded(
-                "the target answered 429 (rate limit)".into(),
-            ));
+            return Err(Stop::Degraded(RATE_LIMITED.into()));
         }
         // A gateway error page is not the app: judging it would report its findings as fixed.
         // 520 to 530 are Cloudflare's own pages for an origin it could not reach.
@@ -956,6 +955,53 @@ impl<'a> Ctx<'a> {
         Ok(home)
     }
 
+    /// Asked before a refusal counts as `OK`: an app whose database is down can still answer 401 or 403 from its router.
+    /// Any other answer of the home page will do, a 404 too: an API may have none.
+    fn refusal_counts(&self, log: &mut Log, path: &str, status: u16) -> Result<(), Stop> {
+        if self.is_home(path) {
+            return Ok(());
+        }
+        self.needs_get(path, status)?;
+        let notes = log.notes.len();
+        let home = self.exec(log, "GET", self.home(), vec![]);
+        // Its redirect, if any, says nothing about the check.
+        log.notes.truncate(notes);
+        match home {
+            Ok(home) if home.status >= 500 => Err(broken_home(path, status, home.status)),
+            // A rate limit does not say that the app is broken.
+            Err(Stop::Degraded(why)) if why == RATE_LIMITED => Ok(()),
+            Err(stop) => Err(stop),
+            Ok(_) => {
+                // Settled up to here, as in `app_answers`.
+                log.broke = None;
+                Ok(())
+            }
+        }
+    }
+
+    /// Asked when what the check saw (`seen`) rests on a refusal that came after an answer: a firewall that starts to
+    /// block between the two, or an app that breaks, gives the same pair. Then `path`, served before, is refused too.
+    fn still_served(
+        &self,
+        log: &mut Log,
+        method: &str,
+        path: &str,
+        headers: Vec<(String, String)>,
+        seen: &str,
+    ) -> Result<(), Stop> {
+        let notes = log.notes.len();
+        let again = self.exec(log, method, path, headers);
+        log.notes.truncate(notes);
+        let again = again?;
+        if again.is_2xx() {
+            return Ok(());
+        }
+        Err(Stop::Degraded(format!(
+            "{seen}, but a page served before now answers {}: the target started to refuse the scan, or broke, so that proves nothing. Let this computer through the firewall, if there is one, then scan again",
+            again.status
+        )))
+    }
+
     /// An app that broke, maybe halfway through the scan, leaves the check as incomplete as a 502 does, whatever it made
     /// of its other answers.
     fn unless_down(&self, result: Result<String, Stop>, log: &mut Log) -> Result<String, Stop> {
@@ -993,6 +1039,7 @@ impl<'a> Ctx<'a> {
         headers: Vec<(String, String)>,
     ) -> Result<(), Stop> {
         match self.site_wide(log, path, status, headers)? {
+            Some(home) if home >= 500 => Err(broken_home(path, status, home)),
             Some(second) if second >= 400 => Err(Stop::NotRun(format!(
                 "{path} answered {status} and the home page {second}, so no page of the app was seen: it may be down, not deployed or blocking the scan. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers{}",
                 log.credential_hint(second)
@@ -1424,6 +1471,10 @@ impl<'a> Ctx<'a> {
                 protected.status
             )));
         }
+        // `app_seen` asked already for two equal errors.
+        if !protected.is_2xx() && (protected.status != baseline.status || protected.status < 400) {
+            self.refusal_counts(log, path_of(t)?, protected.status)?;
+        }
         if protected.is_2xx() && protected.body.trim().is_empty() {
             return Err(Stop::NotRun(format!(
                 "the protected path answers {} with no body, so there is no content to judge: point [target.paths] at the page or API route that shows data",
@@ -1462,6 +1513,14 @@ impl<'a> Ctx<'a> {
                     "two random paths answer differently, so content that differs from them proves nothing: open the path without a session and check by hand".into(),
                 ));
             }
+        }
+        // A 404 is how an app says that a path does not exist, not how a firewall blocks.
+        if protected.is_2xx() && baseline.status >= 300 && !matches!(baseline.status, 404 | 410) {
+            let seen = format!(
+                "the protected path answered {} without a session",
+                protected.status
+            );
+            self.still_served(log, &t.method, path_of(t)?, vec![], &seen)?;
         }
         Ok(if protected.is_2xx() && distinct {
             log.issue("reachable");
@@ -1526,6 +1585,9 @@ impl<'a> Ctx<'a> {
             )));
         }
         if !cross.is_2xx() || cross.body.trim().is_empty() {
+            let own = tpl.replace("{id}", &b.resource_id);
+            let seen = format!("identity B received {} on A's resource", cross.status);
+            self.still_served(log, &t.method, &own, vec![credential(b)], &seen)?;
             return Ok(format!(
                 "OK: identity B received {} on A's resource",
                 cross.status
@@ -1553,6 +1615,8 @@ impl<'a> Ctx<'a> {
                     "the resource is public (it answers the same without any credential): use a private one as identity A's resource_id".into(),
                 ));
             }
+            let seen = "identity B read identity A's resource, which may be public";
+            self.still_served(log, &t.method, &path, vec![credential(b)], seen)?;
             log.issue("cross-read");
             let mut verdict = format!(
                 "VULNERABLE: identity B read identity A's resource ({})",
@@ -1878,6 +1942,9 @@ impl<'a> Ctx<'a> {
             &format!("{base}/sentihelx-{random}"),
             vec![],
         )?;
+        // Why a file that answers a server error, as a random path does, may still be there: some apps answer that to
+        // what they do not know, and so does a broken one behind a cached home page.
+        let mut unsure = None;
         let mut found = Vec::new();
         // Probes without an answer: a server that hangs on one path still has the others to be asked.
         let mut unanswered = Vec::new();
@@ -1939,6 +2006,14 @@ impl<'a> Ctx<'a> {
                 log.partial(Status::TimedOut("reading the body timed out".into()));
                 unanswered.push(format!("{rel} (reading the body timed out)"));
             }
+            if r.status >= 500 && baseline.status >= 500 {
+                let why = format!(
+                    "a path that does not exist answers {}, as a broken app does",
+                    baseline.status
+                );
+                log.partial(Status::NotRun(why.clone()));
+                unsure = Some(why);
+            }
             // An app that answers it to any unknown path says with it that the file is not there.
             if r.status >= 500 && baseline.status < 500 {
                 let why = format!("answered {}", r.status);
@@ -1999,13 +2074,21 @@ impl<'a> Ctx<'a> {
             if self.leaves_origin(&baseline) {
                 return Err(off_origin_not_run(&format!("{base}/"), baseline.status));
             }
+            if baseline.is_redirect() {
+                self.refusal_counts(log, &asked, baseline.status)?;
+            }
             self.app_seen(log, &asked, baseline.status, vec![])?;
         }
         Ok(if found.is_empty() {
-            format!(
+            let mut verdict = format!(
                 "OK: no sensitive files exposed (.git/HEAD, .git/config, .env, .DS_Store, backup.zip, debug endpoints and docs) (baseline {})",
                 baseline.status
-            )
+            );
+            if let Some(why) = unsure {
+                verdict +=
+                    &format!("; {why}: if this app normally answers 404, fix it and scan again");
+            }
+            verdict
         } else {
             let mut verdict = format!("VULNERABLE: {}", found.join("; "));
             if !unanswered.is_empty() {
@@ -2029,6 +2112,13 @@ fn is_sign_in_segment(segment: &str) -> bool {
         .iter()
         .any(|start| name.starts_with(start))
         || ["auth", "oauth", "oauth2", "session", "sessions", "sso"].contains(&name.as_str())
+}
+
+/// A home page that answers a server error: nothing else that the app refuses or lacks can be trusted.
+fn broken_home(path: &str, status: u16, home: u16) -> Stop {
+    Stop::Degraded(format!(
+        "{path} answered {status}, but the home page answers {home}: the app may be down, and then its refusal says nothing. Fix it or restart it, then scan again. If the app has no page at /, set [target.paths] headers-security-basic to a path that answers"
+    ))
 }
 
 /// A path that no app has.
@@ -7479,11 +7569,13 @@ path_template = \"/r/{id}\"",
                 let findings = scan(&fx, &target_with(&fx, None));
                 for id in ["auth-bypass-admin", "exposed-files"] {
                     let f = by_id(&findings, id);
-                    assert!(
-                        matches!(f.status, Status::NotRun(_)),
-                        "{home}/{rest} {id}: {}",
-                        f.evidence
-                    );
+                    // A server error may be the app that broke: the gate must not pass.
+                    let stopped = match f.status {
+                        Status::NotRun(_) => home < 500,
+                        Status::Degraded(_) => home >= 500,
+                        _ => false,
+                    };
+                    assert!(stopped, "{home}/{rest} {id}: {:?}", f.status);
                 }
             }
             // A page of the app that answers settles it: an API with nothing at `/`.
@@ -7844,16 +7936,16 @@ path_template = \"/r/{id}\"",
     fn runner_idor_verdicts_after_the_controls() {
         let real = idor_with(|_, id| (200, format!("item {id}")));
         assert!(real.evidence.starts_with("VULNERABLE"), "{}", real.evidence);
-        // Three with a credential and one without, only because B got A's resource.
-        assert_eq!(real.request.matches("GET ").count(), 4);
-        assert_eq!(real.request.matches("Cookie: ").count(), 3);
+        // Three with a credential, and only because B got A's resource: one without, and B again, as that one was refused.
+        assert_eq!(real.request.matches("GET ").count(), 5);
+        assert_eq!(real.request.matches("Cookie: ").count(), 4);
         // B is refused.
         let refused = idor_with(|who, id| match (who, id) {
             ("b", "42") => (403, "no".into()),
             _ => (200, format!("item {id}")),
         });
         assert!(refused.evidence.starts_with("OK"), "{}", refused.evidence);
-        assert_eq!(refused.request.matches("GET ").count(), 3);
+        assert_eq!(refused.request.matches("GET ").count(), 4);
         // The server ignores the id and hands every identity its own data.
         let own = idor_with(|who, _| (200, format!("data of {who}")));
         assert!(own.evidence.starts_with("OK"), "{}", own.evidence);
@@ -8366,7 +8458,7 @@ path_template = \"/r/{id}\"",
     /// one, so B reading it is the finding. Unless the app is down, at whatever request it fell.
     #[test]
     fn runner_idor_stands_when_only_the_anonymous_probe_gets_a_server_error() {
-        for answered in 0..=5 {
+        for answered in 0..=6 {
             let seen = AtomicUsize::new(0);
             let fx = spawn(move |r| {
                 if seen.fetch_add(1, Ordering::SeqCst) >= answered {
@@ -8386,12 +8478,15 @@ path_template = \"/r/{id}\"",
                 &fx,
                 Some(auth(None)),
             );
-            if answered == 5 {
+            if answered == 6 {
                 assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
                 assert!(f.evidence.contains("without any credential"), "{f:?}");
                 assert_eq!(f.partial, None);
             } else {
-                assert!(degraded(&f), "{answered}: {f:?}");
+                assert!(
+                    matches!(&f.status, Status::Degraded(_)),
+                    "{answered}: {f:?}"
+                );
             }
         }
     }
@@ -8399,7 +8494,7 @@ path_template = \"/r/{id}\"",
     /// An app that answers 500 to what does not exist: for it, that is a 404.
     #[test]
     fn runner_auth_bypass_finds_an_open_panel_when_unknown_routes_answer_500() {
-        for answered in 0..=3 {
+        for answered in 0..=4 {
             let seen = AtomicUsize::new(0);
             let fx = spawn(move |r| {
                 if seen.fetch_add(1, Ordering::SeqCst) >= answered {
@@ -8418,12 +8513,15 @@ path_template = \"/r/{id}\"",
                 &fx,
                 None,
             );
-            if answered == 3 {
+            if answered == 4 {
                 assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
                 assert!(f.evidence.contains("verify by hand"), "{f:?}");
                 assert_eq!(f.partial, None);
             } else {
-                assert!(degraded(&f), "{answered}: {f:?}");
+                assert!(
+                    matches!(&f.status, Status::Degraded(_)),
+                    "{answered}: {f:?}"
+                );
             }
         }
     }
@@ -8473,6 +8571,190 @@ path_template = \"/r/{id}\"",
             None,
         );
         assert!(not_run_why(&f).contains("501"), "{f:?}");
+    }
+
+    /// The database is down and the router still refuses `/admin` and answers 404 to the rest: a refusal by an app that
+    /// does not work is not the one the check looks for.
+    #[test]
+    fn runner_auth_bypass_refused_by_an_app_with_a_broken_home_page_is_not_ok() {
+        let admin = |home: u16, panel: u16, unknown: u16| {
+            let fx = spawn(move |r| match r.path.as_str() {
+                "/" => reply(home, &[("Location", "/welcome")], "home"),
+                "/admin" => reply(panel, &[("Location", "/login")], "no"),
+                _ => reply(unknown, &[("Location", "/login")], "no"),
+            });
+            run_one(
+                "auth_bypass_baseline",
+                "GET",
+                "path = \"/admin\"",
+                &fx,
+                None,
+            )
+        };
+        for panel in [302, 401, 403] {
+            for (home, unknown) in [(500, 404), (501, 404), (500, panel), (501, panel)] {
+                let f = admin(home, panel, unknown);
+                assert!(
+                    matches!(&f.status, Status::Degraded(why) if why.contains("headers-security-basic")),
+                    "{home} {panel} {unknown}: {f:?}"
+                );
+            }
+            // An API with no page at `/`, a home page behind a login, one that redirects or a rate limit: the app works.
+            for home in [200, 302, 401, 404, 429] {
+                let f = admin(home, panel, 404);
+                assert!(f.evidence.starts_with("OK"), "{home} {panel}: {f:?}");
+                assert!(!f.evidence.contains("/welcome"), "{home} {panel}: {f:?}");
+            }
+        }
+    }
+
+    /// `app` for the first `answered` requests; then a firewall refuses them all.
+    fn blocked_after(
+        answered: usize,
+        status: u16,
+        app: impl Fn(&Req) -> Option<Reply> + Send + Sync + 'static,
+    ) -> Fixture {
+        let seen = AtomicUsize::new(0);
+        spawn(move |r| {
+            if seen.fetch_add(1, Ordering::SeqCst) >= answered {
+                reply(status, &[("Location", "/challenge")], "blocked")
+            } else {
+                app(r)
+            }
+        })
+    }
+
+    /// A single-page app compared with the page of a firewall that started to block is not an open panel; one that is
+    /// still open when everything else is refused is.
+    #[test]
+    fn runner_auth_bypass_compared_with_a_firewall_that_starts_to_block_is_no_finding() {
+        let admin =
+            |fx: &Fixture| run_one("auth_bypass_baseline", "GET", "path = \"/admin\"", fx, None);
+        for status in [302, 401, 403, 406] {
+            let f = admin(&blocked_after(1, status, |_| {
+                reply(200, &[], "<h1>My app</h1>")
+            }));
+            assert!(
+                matches!(&f.status, Status::Degraded(why) if why.contains("started to refuse")),
+                "{status}: {f:?}"
+            );
+            assert!(f.evidence.matches("/challenge").count() < 2, "{f:?}");
+            let f = admin(&spawn(move |r| match r.path.as_str() {
+                "/admin" => reply(200, &[], "<h1>Users</h1>"),
+                _ => reply(status, &[], "no"),
+            }));
+            assert!(f.evidence.starts_with("VULNERABLE"), "{status}: {f:?}");
+        }
+    }
+
+    /// The backend falls before the request the finding is compared with, and the home page does not need it.
+    #[test]
+    fn runner_a_backend_that_falls_behind_a_home_page_that_answers_is_no_finding() {
+        let falls = |answered: usize, home: u16| {
+            let seen = AtomicUsize::new(0);
+            spawn(move |r| {
+                if r.path == "/" {
+                    reply(home, &[("Location", "/login")], "")
+                } else if seen.fetch_add(1, Ordering::SeqCst) >= answered {
+                    reply(500, &[], "boom")
+                } else {
+                    reply(200, &[], &format!("public {}", r.path))
+                }
+            })
+        };
+        for home in [200, 302, 404] {
+            let fx = falls(1, home);
+            let f = run_one(
+                "auth_bypass_baseline",
+                "GET",
+                "path = \"/admin\"",
+                &fx,
+                None,
+            );
+            assert!(matches!(&f.status, Status::Degraded(_)), "{home}: {f:?}");
+            let fx = falls(3, home);
+            let f = run_one(
+                "idor_cross_identity",
+                "GET",
+                IDOR_LINE,
+                &fx,
+                Some(auth(None)),
+            );
+            assert!(matches!(&f.status, Status::Degraded(_)), "{home}: {f:?}");
+        }
+    }
+
+    /// The same for the request without a credential: a public resource is not a cross read.
+    #[test]
+    fn runner_idor_compared_with_a_firewall_that_starts_to_block_is_no_finding() {
+        let idor = |fx: &Fixture| {
+            run_one(
+                "idor_cross_identity",
+                "GET",
+                IDOR_LINE,
+                fx,
+                Some(auth(None)),
+            )
+        };
+        let public = |r: &Req| reply(200, &[], &format!("repository {}", r.path));
+        // Before B asks for A's resource, its refusal is not the app's.
+        for status in [302, 403, 404] {
+            let f = idor(&blocked_after(2, status, public));
+            assert!(
+                matches!(&f.status, Status::Degraded(why) if why.contains("started to refuse")),
+                "{status}: {f:?}"
+            );
+        }
+        for status in [302, 403, 404] {
+            let f = idor(&blocked_after(3, status, public));
+            assert!(
+                matches!(&f.status, Status::Degraded(why) if why.contains("identity B read") && why.contains("started to refuse")),
+                "{status}: {f:?}"
+            );
+        }
+        let f = idor(&spawn(move |r| match r.h("cookie") {
+            Some(_) => public(r),
+            None => reply(403, &[], "no"),
+        }));
+        assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+    }
+
+    /// Every path answers 500, the random one too, and the home page comes from a cache: no file was seen to be gone.
+    #[test]
+    fn runner_exposed_files_ok_over_a_server_error_does_not_count_as_fixed() {
+        let files = |unknown: u16, exposed: &'static str| {
+            let fx = spawn(move |r| match r.path.as_str() {
+                "/" => reply(200, &[], "home"),
+                p if p == exposed => reply(200, &[], "SECRET_KEY=x\n"),
+                _ => reply(unknown, &[], "x"),
+            });
+            run_one("exposed_files", "GET", "path = \"/\"", &fx, None)
+        };
+        // The home page is down, and the router sends everybody to sign in.
+        let fx = spawn(|r| match r.path.as_str() {
+            "/" => reply(500, &[], "db"),
+            _ => reply(302, &[("Location", "/login")], ""),
+        });
+        let f = run_one("exposed_files", "GET", "path = \"/\"", &fx, None);
+        assert!(matches!(&f.status, Status::Degraded(_)), "{f:?}");
+        // The web server answers 404 to each file, and the app 500 to what it does not know: they are gone.
+        let fx = spawn(|r| match r.path.as_str() {
+            "/" => reply(200, &[], "home"),
+            p if p.starts_with("/sentihelx-") => reply(500, &[], "boom"),
+            _ => reply(404, &[], "nf"),
+        });
+        let f = run_one("exposed_files", "GET", "path = \"/\"", &fx, None);
+        assert!(f.evidence.starts_with("OK"), "{f:?}");
+        assert_eq!(f.partial, None);
+        let f = files(500, "");
+        assert!(f.evidence.starts_with("OK"), "{f:?}");
+        assert!(f.evidence.contains("does not exist answers 500"), "{f:?}");
+        assert!(matches!(&f.partial, Some(Status::NotRun(_))), "{f:?}");
+        assert_eq!(files(404, "").partial, None);
+        // One that is still there says nothing about the others either.
+        let f = files(500, "/.env");
+        assert!(f.evidence.starts_with("VULNERABLE"), "{f:?}");
+        assert!(matches!(&f.partial, Some(Status::NotRun(_))), "{f:?}");
     }
 
     /// Which parents of the host are allowed decides if the suffix is a finding: an app that broke did not refuse them.
