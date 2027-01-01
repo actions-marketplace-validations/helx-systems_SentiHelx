@@ -44,7 +44,7 @@ Regenerate the baseline after you fix or accept findings, and when the job warns
 
 ## The action
 
-This repository is also an action. It downloads one release for the runner (Linux x86_64 and arm64, macOS, Windows x86_64; Linux arm64 needs a release newer than 0.6.1), checks its SHA-256 (and, from 0.5.1 on, its build attestation), scans one URL and writes the result to the job summary.
+This repository is also an action. It downloads one release for the runner (Linux x86_64 and arm64, macOS, Windows x86_64; Linux arm64 needs 0.7.0 or newer), checks its SHA-256 (and, from 0.5.1 on, its build attestation), scans one URL and writes the result to the job summary.
 
 First commit a targets file that lists that URL with `owner = true`, and review changes to it like code. The action never creates it: authorizing a target is a person's decision. Leave credentials out of a committed file: from 0.6.0 on, `value_env` reads them from the environment ([docs/ci.md](#what-you-commit)).
 
@@ -66,10 +66,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: scan
-        uses: helx-systems/SentiHelx@v0.6.1 # release tags of this repository cannot move
+        uses: helx-systems/SentiHelx@v0.7.0 # release tags of this repository cannot move
         with:
           url: https://staging.example.com
-          version: "0.6.1"
+          version: "0.7.0"
           targets: .github/sentihelx-targets.toml
           fail-on: high
           format: sarif
@@ -95,7 +95,7 @@ Outputs: `report` (path of the report) and `exit-code`. The step fails with the 
 
 Add the token as a repository secret named `STAGING_TOKEN`, then save this as `.github/workflows/sentihelx.yml`:
 
-On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (releases newer than 0.6.1).
+On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (0.7.0 and newer).
 
 ```yaml
 name: SentiHelx
@@ -117,7 +117,7 @@ jobs:
       contents: read
       security-events: write # upload-sarif
     env:
-      SENTIHELX_VERSION: v0.6.1
+      SENTIHELX_VERSION: v0.7.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +167,7 @@ Code Scanning is available on public repositories and on private ones with GitHu
 
 In Settings, CI/CD, Variables, add `STAGING_TOKEN` as a masked and protected variable. Then add this to `.gitlab-ci.yml`:
 
-On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (releases newer than 0.6.1).
+On a Linux arm64 runner, use `aarch64-unknown-linux-gnu` in the asset name (0.7.0 and newer).
 
 ```yaml
 sentihelx:
@@ -177,7 +177,7 @@ sentihelx:
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   variables:
-    SENTIHELX_VERSION: v0.6.1
+    SENTIHELX_VERSION: v0.7.0
     SENTIHELX_CRED_STAGING: $STAGING_TOKEN
   before_script:
     - apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
