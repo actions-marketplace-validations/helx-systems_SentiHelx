@@ -6,7 +6,15 @@ You use it from the terminal, or an AI agent uses it through MCP. It only sends 
 
 ## Install
 
-Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64 and arm64 (built on Ubuntu 22.04), macOS (Apple silicon and Intel) and Windows x86_64. The Linux arm64 one is newer than version 0.6.1. Each file has a `.sha256` next to it. Unpack it, open a terminal in that folder and check that it runs:
+Download a binary from the [Releases page](https://github.com/helx-systems/SentiHelx/releases): Linux x86_64 and arm64 (built on Ubuntu 22.04), macOS (Apple silicon and Intel) and Windows x86_64. The Linux arm64 one is newer than version 0.6.1. Each file has a `.sha256` next to it. Download both and compare them, in the folder where they are:
+
+| System | Command | It prints |
+|---|---|---|
+| Linux | `sha256sum -c <file>.sha256` | `<file>: OK` |
+| macOS | `shasum -a 256 -c <file>.sha256` | `<file>: OK` |
+| Windows (PowerShell) | `(Get-FileHash <file>).Hash -eq (-split (Get-Content <file>.sha256))[0]` | `True` |
+
+Unpack it, open a terminal in that folder and check that it runs:
 
 ```
 ./sentihelx --version
@@ -78,14 +86,14 @@ If your admin page, login page or API is not at `/admin`, `/login` or `/api/*`, 
 
 ### Compare two users
 
-`idor-second-identity` checks that one user cannot read what belongs to another. It needs two test users, each with one record of their own that is not public. Add this under your `[[target]]` in `targets.toml`:
+`idor-second-identity` checks that one user cannot read what belongs to another. It needs two test users, each with one record of their own that is not public. Add this in `targets.toml`, below the last key of your `[[target]]` (`url`, `owner` and the rest) and before the next `[[target]]`:
 
 ```toml
 [target.paths]
 idor-second-identity = "/api/orders/{id}"  # the address of a record
 
 [target.auth.identity_a]
-type = "bearer"            # sent as "Authorization: Bearer ..."; "cookie" sends value as the Cookie header
+type = "bearer"            # sent as "Authorization: Bearer ..."; with "cookie", value is name=value, such as "sid=abc123"
 value = "token-of-the-first-user"
 resource_id = "1"          # the id of a record of the first user
 
@@ -99,15 +107,15 @@ The file now holds credentials: keep it out of version control. [docs/cli.md](do
 
 ### Scan behind a login
 
-If the app answers only to a signed-in user, the checks see its login page or a 401. Add one credential, of a test account:
+If the app answers only to a signed-in user, the checks see its login page or a 401. Add one credential, of a test account, in the same place of `targets.toml`:
 
 ```toml
 [target.credential]
-type = "bearer"            # or "cookie", or "header" with name = "X-Api-Key"
+type = "bearer"            # or "cookie" (value is name=value), or "header" with name = "X-Api-Key"
 value = "token-of-a-test-user"
 ```
 
-Six checks send it and the others stay anonymous: [docs/cli.md](docs/cli.md#credential) says which, and what to know first.
+This file holds a credential too: keep it out of version control. Six checks send it and the others stay anonymous: [docs/cli.md](docs/cli.md#credential) says which, and what to know first.
 
 ## Do more
 
@@ -122,6 +130,8 @@ sentihelx scan <url> --format json               # sentihelx-report.json; sarif 
 sentihelx scan <url> --fail-on high              # exit 4 if a high or critical check is vulnerable
 sentihelx scan <url> --format json --baseline before.json  # what is fixed, new or still there
 ```
+
+`before.json` is an earlier JSON report of the same site: `sentihelx scan <url> --format json --report before.json` writes it.
 
 `--profile full` is the default and runs every check. The categories are `auth`, `cookies`, `cors`, `exposure`, `headers`, `idor`, `methods` and `redirect`. `methods` and `redirect` run only in `full`.
 
@@ -138,7 +148,7 @@ sentihelx scan <url> --format json --baseline before.json  # what is fixed, new 
 
 | Check | Category | Severity | Flags |
 |---|---|---|---|
-| `headers-csp-script-unsafe` | headers | medium | No CSP, or `script-src` or `default-src` allows `'unsafe-inline'` or `'unsafe-eval'`, or scripts may come from anywhere (`*`, `https:`, `data:`) |
+| `headers-csp-script-unsafe` | headers | medium | No CSP, or `script-src` or `default-src` allows `'unsafe-inline'` or `'unsafe-eval'`, or scripts may come from anywhere (`*`, `https:`, `http:`, `data:`) |
 | `headers-csp-style-unsafe` | headers | low | `style-src` or `default-src` allows `'unsafe-inline'`, or the CSP has neither |
 | `cors-reflected-credentials` | cors | high | A foreign, `null` or lookalike origin is reflected together with `Access-Control-Allow-Credentials: true` |
 | `auth-bypass-admin` | auth | critical | `/admin` answers 2xx with different content than a random nonexistent path next to it |
